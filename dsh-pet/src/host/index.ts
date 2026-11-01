@@ -132,6 +132,26 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+/**
+ * 取配置里第一只**真实存在**的宠物 id（main 优先，其次按条目名排序）。
+ *
+ * 用途：调用方漏传 pet 时的兜底目标。必须是真实 id —— 早期实现直接回落 'main' 或空串，
+ * 前者在所有宠物都改名/删掉时不存在，后者会往 state 里写一个 id 为空串的幽灵宠物。
+ */
+export function firstPetId(merged: Record<string, Record<string, unknown>>): string | undefined {
+  // main 条目优先（它是内置默认宠物，绝大多数部署都有）
+  const entries = Object.keys(merged).sort((a, b) => (a === 'main' ? -1 : b === 'main' ? 1 : a.localeCompare(b)));
+  for (const entry of entries) {
+    const pets = merged[entry]?.pets;
+    if (Array.isArray(pets)) {
+      for (const pet of pets) {
+        if (isPlainObject(pet) && typeof pet.id === 'string' && pet.id !== '') return pet.id;
+      }
+    }
+  }
+  return undefined;
+}
+
 /** 记忆文件结构：{ <种类桶 assetRoot ?? petId>: { <实例 id>: { messages } } } */
 export type MemoryStore = Record<string, Record<string, { messages: ChatMemoryMessage[] }>>;
 
@@ -557,9 +577,15 @@ export function apply(ctx: any): void {
    *  同一个气泡槽、同一批 events.whisper 动画），所以合并成同一个叶子；"周期内不重复"由
    *  调度侧的 lastWhisperAt 保证，不再需要一份 whisperCache（多端共享也由 S 天然保证）。
    *  配图（whisperImageEnabled 开启时）：从表情包池**随机抽 1 张**，把描述注入指令并随文本一起写。 */
-  const publishWhisper = async (petId: string): Promise<boolean> => {
+  const publishWhisper = async (petIdInput: string): Promise<boolean> => {
     const cfg = readAllConfig(configPaths);
-    const found = findPetInstance(cfg, petId);
+    // petId 归一化：调用方漏传（空串/纯空白）或传了不存在的 id 时，一律落到**真实存在的**
+    // 那只宠物上。原实现虽然也用 main 的配置去生成，却把 **空串** 当键写进 S 的 pets.<id>.say ——
+    // state 里于是多出一个 id 为空串的幽灵宠物（前端按 id 建精灵，表现为一只无配置的野精灵）。
+    const foundInput = petIdInput ? findPetInstance(cfg, petIdInput) : undefined;
+    const inputId = foundInput ? String(foundInput.pet.id ?? '') : '';
+    const petId = inputId || firstPetId(cfg) || 'main';
+    const found = foundInput ?? findPetInstance(cfg, petId);
     const conf = found ? found.conf : (cfg.main ?? {});
     const entry = found ? found.entry : 'main';
     const system = petSystemPrompt(petId, cfg);
