@@ -96,12 +96,47 @@ function warnOnce(key: string, message: string): void {
   console.warn('dsh-pet: ' + message);
 }
 
-/** 剥除 JSONC 注释（行注释 // 与块注释）得到纯 JSON */
+/**
+ * 剥除 JSONC 注释（行注释 // 与块注释）得到纯 JSON。
+ *
+ * **只删字符串之外的注释**：正则写法（`/\/\/.*$/gm`）会把字符串里的注释标记一起吃掉 ——
+ * 例如 `"whisperPrompt": "要说 // 好话"` 会被截成 `"要说 `，围栏思路直接坏掉；
+ * `"url": "http://x"` 这种更是必然踩中。所以改成逐字符扫描，带 inString 状态机与转义处理。
+ *
+ * 另外两处细节：
+ * - 行注释替换成**一个空格**而不是删掉：`{"a":1//x\n}` 两侧的 token 需要靠它分隔，
+ *   直接删会拼成 `{"a":1}` 之外的相邻粘连。
+ * - 块注释按原长度替换成空格（保留其中的 \r\n）：行号不偏移，且不会把两侧 token 粘在一起。
+ *   未闭合的块注释显式抛错（调用方 catch 后按解析失败处理），不静默吞掉。
+ */
 function stripJsonc(src: string): string {
-  return src
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/(^|[^\\:])\/\/.*$/gm, '$1')
-    .trim();
+  let out = '';
+  let inString = false;
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    if (inString) {
+      out += ch;
+      if (ch === '\\' && i + 1 < src.length) {
+        out += src[++i]; // 转义字符整体拷贝（\" \\ 等），不参与状态切换
+      } else if (ch === '"') {
+        inString = false;
+      }
+    } else if (ch === '"') {
+      inString = true;
+      out += ch;
+    } else if (ch === '/' && src[i + 1] === '/') {
+      out += ' ';
+      while (i + 1 < src.length && src[i + 1] !== '\r' && src[i + 1] !== '\n') i++;
+    } else if (ch === '/' && src[i + 1] === '*') {
+      const end = src.indexOf('*/', i + 2);
+      if (end === -1) throw new SyntaxError('Unterminated JSONC block comment');
+      out += src.slice(i, end + 2).replace(/[^\r\n]/g, ' ');
+      i = end + 1;
+    } else {
+      out += ch;
+    }
+  }
+  return out.trim();
 }
 
 /** 读取并解析 JSONC 文件；不存在/解析失败 → undefined（调用方决定处理） */

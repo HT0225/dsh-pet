@@ -345,6 +345,90 @@ describe('readUserConfig —— 用户层读取必须容忍 JSONC 注释（保�
       rmSync(broken.dir, { recursive: true, force: true });
     }
   });
+
+  // ---- 字符串里的注释标记必须原样保留（上游 6502fb9）----
+  // 旧实现用正则 `/(^|[^\\:])\/\/.*$/gm` 粗暴剥注释，会把字符串内部的 `//` 一起当注释吃掉：
+  // `"whisperPrompt": "要说 // 好话"` 被截成 `"whisperPrompt": "要说 `，整份配置解析失败。
+  // 改成带 inString 状态的逐字符扫描后，只有字符串**之外**的注释才被删除。
+  test('字符串里的 // 不被当注释（whisperPrompt 含注释标记仍可解析）', () => {
+    const { paths, dir } = pathsWithUser('{\n  "whisperPrompt": "要说 // 好话，别 // 敷衍"\n}\n');
+    try {
+      const existing = readUserConfig(paths);
+      assert.ok(existing, '字符串含 // 的配置必须能解析');
+      assert.equal(existing.whisperPrompt, '要说 // 好话，别 // 敷衍', '// 必须原样保留在字符串里');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('字符串里的 /* */ 不被当块注释', () => {
+    const { paths, dir } = pathsWithUser('{\n  "whisperPrompt": "像 /* 这样 */ 也不要动"\n}\n');
+    try {
+      const existing = readUserConfig(paths);
+      assert.ok(existing);
+      assert.equal(existing.whisperPrompt, '像 /* 这样 */ 也不要动');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('URL 里的 // 不被当注释（真实踩中场景）', () => {
+    const { paths, dir } = pathsWithUser('{\n  "whisperPrompt": "见 http://example.com/a"\n}\n');
+    try {
+      const existing = readUserConfig(paths);
+      assert.ok(existing, 'URL 必须能解析');
+      assert.equal(existing.whisperPrompt, '见 http://example.com/a');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('转义引号不会提前结束字符串状态', () => {
+    // "说 \"//\" 这句" —— 转义引号必须被整体跳过，否则状态机会误判字符串已结束
+    const { paths, dir } = pathsWithUser('{\n  "whisperPrompt": "说 \\"//\\" 这句"\n}\n');
+    try {
+      const existing = readUserConfig(paths);
+      assert.ok(existing, '含转义引号的字符串必须能解析');
+      assert.equal(existing.whisperPrompt, '说 "//" 这句');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('字符串之外的注释照常剥除（行注释 + 块注释）', () => {
+    const { paths, dir } = pathsWithUser(
+      '// 顶部行注释\n{\n  /* 块注释 */\n  "whisperPrompt": "正文", // 行尾注释\n  "chatMemoryRounds": 7\n}\n',
+    );
+    try {
+      const existing = readUserConfig(paths);
+      assert.ok(existing);
+      assert.equal(existing.whisperPrompt, '正文');
+      assert.equal(existing.chatMemoryRounds, 7);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('行注释删掉后不得把两侧 token 粘连（替换为一个空格）', () => {
+    // 旧正则把 // 到行尾整段删掉，`1//x\n}` 会拼成 `1}`；新实现留一个空格
+    const { paths, dir } = pathsWithUser('{\n  "chatMemoryRounds": 5//注释\n}\n');
+    try {
+      const existing = readUserConfig(paths);
+      assert.ok(existing, '行注释两侧 token 必须保持分隔');
+      assert.equal(existing.chatMemoryRounds, 5);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('未闭合的块注释 → 解析失败（undefined，不静默吞）', () => {
+    const { paths, dir } = pathsWithUser('{\n  /* 没有收尾\n  "chatMemoryRounds": 5\n}\n');
+    try {
+      assert.equal(readUserConfig(paths), undefined, '未闭合块注释应按解析失败处理');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 const PETS = BASE.pets;
@@ -758,9 +842,7 @@ describe('行为模式 mode —— saveUserConfig 白名单 + readAllConfig 合�
   });
 
   test('read：显式 mode 优先于 fixedEnabled（两者冲突时以 mode 为准，设置页只写 mode）', () => {
-    const merged = readAllConfig(
-      withBase({}, { pets: [{ ...BASE.pets[0], fixedEnabled: true, mode: 'wander' }] }),
-    );
+    const merged = readAllConfig(withBase({}, { pets: [{ ...BASE.pets[0], fixedEnabled: true, mode: 'wander' }] }));
     assert.equal(mAt(merged).mode, 'wander');
   });
 
