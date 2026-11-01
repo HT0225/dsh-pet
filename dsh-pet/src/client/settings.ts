@@ -216,12 +216,9 @@ export const zh = {
   balanceEnabledHint: '启用后该宠物触发余额动画并显示余额气泡。',
   whisperEnabled: '碎碎念',
   whisperEnabledHint: '启用后该宠物按周期用 AI 生成一句话并播碎碎念动画（人设与周期在配置文件顶层）。',
-  workStatusEnabled: '工作状态联动',
-  workStatusEnabledHint:
-    '启用后该宠物跟随 DSH 工作状态：思考/工作中/等待确认/完成/出错时自动切对应动画并弹气泡（动画池在配置顶层，仅监听不调用模型）。',
   fixedEnabled: '宠物固定',
   fixedEnabledHint:
-    '启用后随机动画不再让宠物自己转向或走开，只播原地待机与随机小动作；右键菜单点播、接口触发、余额/碎碎念/工作状态动画不受影响。',
+    '启用后随机动画不再让宠物自己转向或走开，只播原地待机与随机小动作；右键菜单点播、接口触发、余额/碎碎念动画不受影响。',
   displayLabel: '显示位置',
   displayHint: 'web=仅浏览器 / desktop=仅桌面 / both=两者都显示 / none=都不显示',
   'display.web': '仅浏览器',
@@ -370,12 +367,9 @@ export const en = {
   whisperEnabled: 'Whisper',
   whisperEnabledHint:
     'When enabled, this pet periodically generates a line via AI and plays the whisper animation (persona & interval live in the top-level config).',
-  workStatusEnabled: 'Work status',
-  workStatusEnabledHint:
-    'When enabled, this pet follows DSH work state: thinking / working / waiting / done / error switch animations and show bubbles (pool in top-level config; listening only, no model calls).',
   fixedEnabled: 'Pin in place',
   fixedEnabledHint:
-    'When enabled, the random chain no longer turns this pet or walks it away — only idle and in-place actions play. Right-click picks, API triggers and balance / whisper / work-status animations are unaffected.',
+    'When enabled, the random chain no longer turns this pet or walks it away — only idle and in-place actions play. Right-click picks, API triggers and balance / whisper animations are unaffected.',
   displayLabel: 'Display',
   displayHint: 'web = browser only / desktop = desktop only / both = both / none = neither',
   'display.web': 'Browser only',
@@ -1234,7 +1228,6 @@ export function makePetConfigSection(rt: {
           size: tpl.size,
           balanceEnabled: tpl.balanceEnabled,
           whisperEnabled: tpl.whisperEnabled,
-          workStatusEnabled: tpl.workStatusEnabled,
           fixedEnabled: tpl.fixedEnabled,
           display: tpl.display,
           // 菜单两字段从模板深一层拷贝（数组/对象不能共享引用——React state 里是独立实例）
@@ -1492,9 +1485,6 @@ export function makePetConfigSection(rt: {
                   children: [
                     toggleCell('balanceEnabled', !!cur.balanceEnabled, busy, (v) => updateSel({ balanceEnabled: v })),
                     toggleCell('whisperEnabled', !!cur.whisperEnabled, busy, (v) => updateSel({ whisperEnabled: v })),
-                    toggleCell('workStatusEnabled', !!cur.workStatusEnabled, busy, (v) =>
-                      updateSel({ workStatusEnabled: v }),
-                    ),
                     toggleCell('fixedEnabled', !!cur.fixedEnabled, busy, (v) => updateSel({ fixedEnabled: v }), true),
                   ],
                 }),

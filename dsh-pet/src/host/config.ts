@@ -72,7 +72,7 @@ export const ID_FORBIDDEN = /[\\/:\x00-\x1f]/;
  *   - `confineToScreen`：多屏是用户环境 / 使用习惯，不是宠物属性
  *
  * 不在名单里的顶层字段基座仍是**内置默认**：`whisperPrompt`（人设）、`memes`（表情包）、
- * `animations` / `animationWeights`（与素材根绑定）、`workStatusTexts`（文案）——一个种类一份
+ * `animations` / `animationWeights`（与素材根绑定）——一个种类一份
  * 动画池 / 一份人设 / 一个表情包目录，各写一份才是 pet pack 的意义。
  */
 const GLOBAL_DEFAULT_KEYS = [
@@ -367,18 +367,6 @@ function modelSelectionValid(value: unknown): boolean {
   return (m.provider.trim() === '') === (m.model.trim() === '');
 }
 
-/** workStatusTexts 段校验：二维数组——外层每项都是非空字符串数组（档位文案，每档可多句随机）；空数组不可用 */
-function workStatusTextsValid(value: unknown): boolean {
-  if (!Array.isArray(value) || value.length === 0) return false;
-  for (const group of value) {
-    if (!Array.isArray(group) || group.length === 0) return false;
-    for (const text of group) {
-      if (typeof text !== 'string' || text.length === 0) return false;
-    }
-  }
-  return true;
-}
-
 /** 顶层标量字段的合法性（非法与缺失同处理：取默认值 + 告警） */
 function topFieldValid(key: string, value: unknown): boolean {
   switch (key) {
@@ -412,8 +400,6 @@ function topFieldValid(key: string, value: unknown): boolean {
     case 'whisperModel':
     case 'chatModel':
       return modelSelectionValid(value);
-    case 'workStatusTexts':
-      return workStatusTextsValid(value);
     default:
       return true;
   }
@@ -665,7 +651,6 @@ function mergePet(
     size: petNumber(p.size, base.size, 1, label, 'size', id),
     balanceEnabled: petBool(p.balanceEnabled, base.balanceEnabled, label, 'balanceEnabled', id),
     whisperEnabled: petBool(p.whisperEnabled, base.whisperEnabled, label, 'whisperEnabled', id),
-    workStatusEnabled: petBool(p.workStatusEnabled, base.workStatusEnabled, label, 'workStatusEnabled', id),
     fixedEnabled: petBool(p.fixedEnabled, base.fixedEnabled, label, 'fixedEnabled', id),
     // 行为模式（mode，取代设置页原「宠物固定」开关）：回落规则见 resolvePetMode（读取侧唯一入口）
     mode: resolvePetMode(p, base),
@@ -773,8 +758,6 @@ export function saveUserConfig(
     if (typeof balanceEnabled !== 'boolean') return null;
     const whisperEnabled = pp.whisperEnabled;
     if (whisperEnabled !== undefined && typeof whisperEnabled !== 'boolean') return null;
-    const workStatusEnabled = pp.workStatusEnabled;
-    if (workStatusEnabled !== undefined && typeof workStatusEnabled !== 'boolean') return null;
     // 宠物固定（随机链不再抽「转向 / 移动」两档）：与上面两个开关同语义——可选，
     // 传了必须是布尔，没传则走下面的读取侧默认值（内置默认 false = 保持原行为）。
     const fixedEnabled = pp.fixedEnabled;
@@ -804,7 +787,6 @@ export function saveUserConfig(
       size,
       balanceEnabled,
       whisperEnabled,
-      workStatusEnabled,
       fixedEnabled,
       mode,
       display,

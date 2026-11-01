@@ -16,9 +16,9 @@ import assert from 'node:assert/strict';
 import { PollStateStore } from './state.ts';
 
 describe('PollStateStore —— 初始形态', () => {
-  test('三个全局叶子都是 {counter:0, data:null}（0 = 从未写过，前端首拉当基线）', () => {
+  test('两个全局叶子都是 {counter:0, data:null}（0 = 从未写过，前端首拉当基线）', () => {
     const s = new PollStateStore().read();
-    assert.deepEqual(Object.keys(s.sections).sort(), ['balance', 'notify', 'workStatus']);
+    assert.deepEqual(Object.keys(s.sections).sort(), ['balance', 'notify']);
     for (const leaf of Object.values(s.sections)) assert.deepEqual(leaf, { counter: 0, data: null });
     assert.deepEqual(s.pets, {});
   });
@@ -52,11 +52,11 @@ describe('PollStateStore —— 写入与读取', () => {
 
   test('叶子整体替换：先读到的引用不会被后续写入改动（半新半旧不可能发生）', () => {
     const store = new PollStateStore();
-    store.writeSection('workStatus', { state: 'working' });
-    const before = store.read().sections.workStatus;
-    store.writeSection('workStatus', { state: null });
+    store.writeSection('balance', { state: 'working' });
+    const before = store.read().sections.balance;
+    store.writeSection('balance', { state: null });
     assert.deepEqual(before.data, { state: 'working' }, '旧引用必须保持旧值');
-    assert.deepEqual(store.read().sections.workStatus.data, { state: null });
+    assert.deepEqual(store.read().sections.balance.data, { state: null });
   });
 
   test('read() 返回的 sections 是副本：外部改动不影响内部状态', () => {
@@ -84,8 +84,8 @@ describe('PollStateStore —— counter 必须严格递增（前端唯一的渲�
     const a = store.read().sections.balance.counter;
     store.writePet('main', 'say', 2);
     const b = store.read().pets.main.say.counter;
-    store.writeSection('workStatus', 3);
-    const c = store.read().sections.workStatus.counter;
+    store.writeSection('balance', 3);
+    const c = store.read().sections.balance.counter;
     assert.ok(b > a && c > b, `counter 应严格递增：${a} < ${b} < ${c}`);
   });
 

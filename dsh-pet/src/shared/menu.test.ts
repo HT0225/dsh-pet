@@ -112,9 +112,18 @@ describe('buildToolItems —— mode 模式子菜单（自由散步/跟随鼠标
     assert.equal(out[0].label, '模式');
     const kids = (out[0] as { children?: Leafish[] }).children;
     assert.ok(Array.isArray(kids) && kids.length === 3, '必须是三个子项的分支');
-    assert.deepEqual(kids.map((k) => k.label), ['自由散步', '跟随鼠标', '原地待机']);
-    assert.deepEqual(kids.map((k) => k.action), ['set-mode', 'set-mode', 'set-mode']);
-    assert.deepEqual(kids.map((k) => k.mode), ['wander', 'follow', 'idle']);
+    assert.deepEqual(
+      kids.map((k) => k.label),
+      ['自由散步', '跟随鼠标', '原地待机'],
+    );
+    assert.deepEqual(
+      kids.map((k) => k.action),
+      ['set-mode', 'set-mode', 'set-mode'],
+    );
+    assert.deepEqual(
+      kids.map((k) => k.mode),
+      ['wander', 'follow', 'idle'],
+    );
   });
 
   test('currentMode 给当前档打 ✓ 前缀；不传 currentMode 则一个勾都没有', () => {

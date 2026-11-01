@@ -32,7 +32,6 @@ const ENTRY_FIELDS: Array<keyof Pet> = [
   'eventsRefreshSec',
   'physics',
   'confineToScreen',
-  'workStatusTexts',
   'whisperModel',
   'chatModel',
 ];

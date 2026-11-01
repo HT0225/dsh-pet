@@ -28,10 +28,9 @@ const ANIMATIONS = {
   ],
   events: {
     balance: ['看钱包'],
-    whisper: ['深度思考碎碎念'],
-    workStatus: [
-      ['档位0-A', '档位0-B'], // 数组槽位：候选多个
-      '档位1', // 单候选
+    whisper: [
+      ['碎碎念0-A', '碎碎念0-B'], // 数组槽位：候选多个
+      '碎碎念1', // 单候选
     ],
   },
 };
@@ -62,10 +61,9 @@ describe('animationNames —— 与右键菜单同一份动画集合', () => {
       '原地专心玩魔方', // categories[].actions
       '举牌文字', // noMirror 分类照样可点播
       '看钱包', // events.balance
-      '深度思考碎碎念', // events.whisper
-      '档位0-A', // events.workStatus 数组槽位展平
-      '档位0-B',
-      '档位1',
+      '碎碎念0-A', // events.whisper 数组槽位展平
+      '碎碎念0-B',
+      '碎碎念1',
     ]) {
       assert.ok(names.includes(n), `缺少 ${n}`);
     }

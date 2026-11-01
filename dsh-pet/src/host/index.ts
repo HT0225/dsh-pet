@@ -33,7 +33,7 @@
  *       主宠物   = $DSH_HOME/dsh-pet/main-animation/<webm|mov>（用户目录，优先）→ 包内 assets/<webm|mov>
  *       <素材根> 是**标识符**（pet/ 下文件名前缀），含分隔符/保留字符即 400（见 ID_FORBIDDEN）
  *   /dsh-pet-7340/state               → **轮询统一状态 S**（GET，前端 1s 轮询的唯一数据源）：
- *                                       { sections: { balance, workStatus, notify }, pets: { <id>: { say } } }，
+ *                                       { sections: { balance, notify }, pets: { <id>: { say } } }，
  *                                       每个叶子 = { counter, data }；counter 变了前端才渲染。
  *                                       只读、纯内存、零副作用（绝不在这里触发外部调用/模型生成）。
  *   /dsh-pet-7340/balance              → 余额刷新（POST 动作端点，写 S；数据从 /state 读）
@@ -89,14 +89,6 @@ import {
   userConfigUnparsable,
   type ConfigPaths,
 } from './config';
-import {
-  GOAL_UPDATE_TOOL,
-  reduceWorkStatus,
-  currentTaskFromTodo,
-  goalUpdateAction,
-  WorkStatusStore,
-  type WorkStatusTurnContext,
-} from './work-status';
 import { agentErrorFrame, reduceNotifyFrame, shouldNotifySession, type HostNotifyFrame } from './notify-events';
 import { profileNameFrom, storageEntries } from './storage-paths';
 import { PollStateStore } from './state';
@@ -413,27 +405,6 @@ export function apply(ctx: any): void {
   // 轮询统一状态（S）：前端 1s 轮询的**唯一**数据源（余额 / 工作状态 / 通知 / 宠物说话）。
   // 所有写入走 state.writeSection / writePet（由它统一更新 counter），见 ./state 的说明。
   const state = new PollStateStore();
-  // 工作状态联动快照（/work-status 端点响应，浏览器 1s 轮询）：state=当前活动状态（null=空闲）、
-  // task=当前任务详情、ts=最近变化时间（轮询侧检测变化用）。气泡文案不在此：浏览器读配置
-  // events.workStatusTexts（host 不内置文案）。
-  // 聚合与展示选择都在 WorkStatusStore（host/work-status.ts，纯逻辑可单测）：**state 与 task 都按
-  // 会话存**——task 曾是全局单值，写过一次就跟着此后所有会话活动一直显示（issue #59）。
-  // 进程内内存态：重启回空闲；每次会话事件有实际状态变化才更新（签名比对防刷屏）。
-  const workStatus = new WorkStatusStore();
-  // 工作状态快照 → 写进 S（前端 1s 轮询 /state 后按 counter 变化渲染）。
-  // **只在内容真的变了时才写**：每次写都会推进 counter，前端据此重播档位动画——
-  // 会话事件很密（每个 tool/call 都来），无条件写会把动画刷成幻灯片。
-  // 判据用**内容**（state + task）而不是 store 的 ts：ts 是 Date.now()（毫秒分辨率），
-  // 同一毫秒内连改两次会被误判成"没变化"而漏写（测试里连发事件就会踩到）。
-  // data 里不再带 ts：「变了没有」已由叶子 counter 承担，少一个会漂移的第二信号。
-  let publishedWork = '\u0000';
-  const publishWorkStatus = (): void => {
-    const snap = workStatus.snapshot();
-    const key = String(snap.state) + '\u0000' + String(snap.task);
-    if (key === publishedWork) return;
-    publishedWork = key;
-    state.writeSection('workStatus', { state: snap.state, task: snap.task });
-  };
   // 系统通知帧：host 监听 DSH 宿主事件生成通知帧（帧契约与 shared/notify.ts 一致），写进 S 的
   // sections.notify，浏览器 1s 轮询 /state 后弹 toast。
   // 背景：DSH 0.1.5 删除浏览器侧 api.events.mux/host 事件流，改为 host 转发通道——
@@ -442,31 +413,6 @@ export function apply(ctx: any): void {
   // 本身没有意义（反而更烦），所以不再带 seq / 增量帧队列（改造前的 frames 数组机制已删）。
   const pushNotifyFrame = (frame: HostNotifyFrame): void => {
     state.writeSection('notify', frame);
-  }; /** 每会话 turn 级标志（goal 续跑轮判定；不参与展示，仅修正 turn/end 终局语义） */
-  const turnFlags = new Map<string, WorkStatusTurnContext>();
-  /** 终态（success/error）展示窗口定时器：约 60s 后清掉该会话条目，陈旧完成态不再浮上来（Bug 2/3） */
-  const terminalTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  const TERMINAL_KEEP_MS = 60 * 1000;
-  /** 取消某会话待执行的终态清理：会话已回到非终态，那次清理到点后既不清理也不重排，留着只会误导 */
-  const cancelTerminalCleanup = (sessionId: string): void => {
-    const t = terminalTimers.get(sessionId);
-    if (t === undefined) return;
-    clearTimeout(t);
-    terminalTimers.delete(sessionId);
-  };
-  /** 排一个终态清理定时器（每会话一个，已排则跳过） */
-  const scheduleTerminalCleanup = (sessionId: string): void => {
-    if (terminalTimers.has(sessionId)) return;
-    const t = setTimeout(() => {
-      terminalTimers.delete(sessionId);
-      const sessionState = workStatus.stateOf(sessionId);
-      if (sessionState === 'success' || sessionState === 'error') {
-        workStatus.clear(sessionId); // 条目连同它的任务详情文案一起消失，不残留到后续活动
-        turnFlags.delete(sessionId);
-        publishWorkStatus(); // 清完要写 S：否则前端一直挂着那条陈旧完成态
-      }
-    }, TERMINAL_KEEP_MS);
-    terminalTimers.set(sessionId, t);
   };
   // 命令「当前桌宠」（/pet 选择、/chat 使用）：全局单值不分会话；进程内内存，重启回默认第一只
   let activePetId = '';
@@ -996,7 +942,7 @@ export function apply(ctx: any): void {
               status: 400,
               obj: {
                 error:
-                  'invalid pet config: expected { pets:[{name?,id,size,balanceEnabled,display,position:{corner,marginX,marginY}}] }（display 为 web/desktop/both/none 之一；可选顶层 notificationsEnabled / whisperImageEnabled / chatImageEnabled 布尔；可选宠物布尔 whisperEnabled / workStatusEnabled / fixedEnabled）',
+                  'invalid pet config: expected { pets:[{name?,id,size,balanceEnabled,display,position:{corner,marginX,marginY}}] }（display 为 web/desktop/both/none 之一；可选顶层 notificationsEnabled / whisperImageEnabled / chatImageEnabled 布尔；可选宠物布尔 whisperEnabled / fixedEnabled）',
               },
             };
           }
@@ -1132,7 +1078,6 @@ export function apply(ctx: any): void {
           display: 'desktop',
           balanceEnabled: false,
           whisperEnabled: false,
-          workStatusEnabled: false,
           position: {
             ...origPos,
             marginX: (Number(origPos.marginX) || 0) + 36 * cloneIndex,
@@ -1585,96 +1530,6 @@ export function apply(ctx: any): void {
       }),
     'dsh-pet: /dsh-pet-7340 asset route',
   );
-
-  // 工作状态联动：监听 DSH 会话事件 → 聚合"当前活动状态"（WorkStatusStore → 展示快照）。
-  // 消费的事件：turn/start、user/message（goal 续跑轮判定）、tool/call（update_goal 收尾判定）、
-  // tool/result、approval/asked、turn/end、todo/write（只更新任务详情文案，不切档位）。
-  // 纯监听不调用模型；有宠物启用 workStatusEnabled 时才被浏览器侧消费（host 侧恒轻量监听）。
-  ctx.effect(() => {
-    const dispose = ctx.on('session/event', (session: unknown, event: unknown) => {
-      const type = (event as { type?: string } | null)?.type;
-      if (!type) return;
-      const sessionId = String(
-        (session as { id?: unknown; header?: { id?: unknown } } | null)?.header?.id ??
-          (session as { id?: unknown } | null)?.id ??
-          'unknown',
-      );
-      if (type === 'todo/write') {
-        // 任务详情文案：只写**该会话**的条目（state/task 同源，不再有全局字段，也就不可能串会话）。
-        // 会话没有活动条目（已空闲/已清理）→ 不动：它不会被展示，写进去只会成为一条"幽灵文案"。
-        // 清单里再无 in_progress/pending 时 currentTaskFromTodo 返回 null，等于把旧文案清掉、
-        // 气泡回落到档位文案（issue #59 缺陷 3：档位文案不该被一条历史记录永久屏蔽）。
-        if (workStatus.has(sessionId)) {
-          workStatus.setTask(
-            sessionId,
-            currentTaskFromTodo(event as { data?: { todos?: Array<{ status?: string; content?: string }> } }),
-          );
-          publishWorkStatus(); // 任务文案变化也要写 S（气泡内容靠它更新）
-        }
-        return;
-      }
-      if (type === 'user/message') {
-        // 目标续跑轮判定：自动轮的消息带 source.kind==='goal'（round>0），该轮属自动续跑，
-        // 其 turn/end completed 只是"本轮完成"，不是整个任务完成
-        const source = (event as { data?: { source?: { kind?: string } } })?.data?.source;
-        if (source?.kind === 'goal') {
-          const flags = turnFlags.get(sessionId) ?? { goalRound: false, closing: null };
-          flags.goalRound = true;
-          turnFlags.set(sessionId, flags);
-        }
-        return; // user/message 不驱动档位动画
-      }
-      if (type === 'turn/start') {
-        turnFlags.set(sessionId, { goalRound: false, closing: null }); // 新一轮：清 turn 级标志
-        // 新一轮也开始新的任务上下文：清掉上一轮留下的任务详情文案（issue #59），否则它会一直挂着。
-        // 代价：goal 续跑这类多轮任务，每轮开头会回落一瞬档位文案，直到本轮（通常在开头几步内）
-        // 再写一次 todo 清单。
-        workStatus.setTask(sessionId, null);
-        publishWorkStatus(); // 清掉上一轮任务文案也要写 S
-      }
-      if (
-        type === 'tool/call' &&
-        String((event as { data?: { name?: unknown } })?.data?.name ?? '') === GOAL_UPDATE_TOOL
-      ) {
-        // update_goal complete/blocked = 本轮是该目标的收尾轮，其 completed 才是真完成
-        const action = goalUpdateAction(String((event as { data?: { arguments?: unknown } })?.data?.arguments ?? ''));
-        if (action) {
-          const flags = turnFlags.get(sessionId) ?? { goalRound: false, closing: null };
-          flags.closing = action;
-          turnFlags.set(sessionId, flags);
-        }
-      }
-      const next = reduceWorkStatus(
-        event as { type?: string; data?: Record<string, unknown> & { reason?: { kind?: string } } },
-        turnFlags.get(sessionId),
-      );
-      if (!next) {
-        // turn/end 的 null（aborted / 未知 kind）＝该会话回合已结束：清掉会话状态，让展示回到空闲或
-        // 落到其他活跃会话，防止回合被打断后永久卡在上一档；其他事件的 null 是"不关心"，忽略。
-        if (type === 'turn/end') {
-          turnFlags.delete(sessionId);
-          cancelTerminalCleanup(sessionId); // 条目都要清了，别留一个到点后无事可做的定时器
-          workStatus.clear(sessionId); // 条目连同任务详情文案一起消失（clear 内部会重算展示）
-          publishWorkStatus(); // 回合被打断 → 回到空闲：前端据此收起常驻气泡
-        }
-        return;
-      }
-      const seq = Number((event as { seq?: unknown }).seq ?? 0);
-      // 同会话同状态不重复更新（防刷屏）；不同状态才改写并重算展示
-      if (!workStatus.setState(sessionId, next, seq)) return;
-      publishWorkStatus(); // 档位变了 → 写 S（前端据此切动画 + 气泡）
-      // 终态只展示短暂窗口后自动清理：陈旧完成态不再浮上来（Bug 3 的一环，顺带缓解 Bug 2 残留）。
-      // 回到非终态则取消那次待执行的清理——否则它到点时会话已非终态，既不清也不重排，
-      // 条目（连同旧任务文案）就永久留下了。
-      if (next === 'success' || next === 'error') scheduleTerminalCleanup(sessionId);
-      else cancelTerminalCleanup(sessionId);
-    });
-    return () => {
-      dispose();
-      for (const t of terminalTimers.values()) clearTimeout(t);
-      terminalTimers.clear();
-    };
-  }, 'dsh-pet: work-status session events');
 
   // 系统通知：监听 DSH 宿主事件 → 生成通知帧入队（浏览器轮询 /notify 拉取弹 toast）。
   // 与 work-status 同一 session/event 源，但职责各自独立（通知帧 = 事件 → toast 的一对一映射，

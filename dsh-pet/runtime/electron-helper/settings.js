@@ -150,7 +150,6 @@ function deriveDraft() {
     size: Number(p.size) || 462,
     balanceEnabled: p.balanceEnabled === true,
     whisperEnabled: p.whisperEnabled === true,
-    workStatusEnabled: p.workStatusEnabled === true,
     mode: PET_MODES.includes(p.mode) ? p.mode : p.fixedEnabled === true ? 'idle' : 'wander',
     display: ['web', 'desktop', 'both', 'none'].includes(p.display) ? p.display : 'both',
     menuItems: DEFAULT_MENU_ITEMS.map((d) => {
@@ -181,7 +180,6 @@ function deriveDraft() {
           size: Number(p.size) || 280,
           balanceEnabled: p.balanceEnabled === true,
           whisperEnabled: p.whisperEnabled === true,
-          workStatusEnabled: p.workStatusEnabled === true,
           mode: PET_MODES.includes(p.mode) ? p.mode : p.fixedEnabled === true ? 'idle' : 'wander',
           display: ['web', 'desktop', 'both', 'none'].includes(p.display) ? p.display : 'both',
           menuItems: DEFAULT_MENU_ITEMS.map((d) => {
@@ -504,9 +502,7 @@ function renderPets() {
         el('span', { class: 'id', text: pet.id }),
         isFilePet ? el('span', { class: 'id', text: '[' + pet._entry + ']', title: '角色项目' }) : null,
         el('span', { class: 'grow' }),
-        isFilePet
-          ? null
-          : el('button', { class: 'btn small', text: '复制', onclick: () => duplicatePet(index) }),
+        isFilePet ? null : el('button', { class: 'btn small', text: '复制', onclick: () => duplicatePet(index) }),
         isFilePet
           ? null
           : el('button', {
@@ -574,10 +570,6 @@ function renderPets() {
       }),
       toggle('碎碎念', pet.whisperEnabled, (v) => {
         pet.whisperEnabled = v;
-        markDirty();
-      }),
-      toggle('工作状态联动', pet.workStatusEnabled, (v) => {
-        pet.workStatusEnabled = v;
         markDirty();
       }),
     );
@@ -753,7 +745,6 @@ function saveBody() {
       size: Number(pet.size),
       balanceEnabled: !!pet.balanceEnabled,
       whisperEnabled: !!pet.whisperEnabled,
-      workStatusEnabled: !!pet.workStatusEnabled,
       mode: PET_MODES.includes(pet.mode) ? pet.mode : 'wander',
       display: pet.display,
       menuItems: pet.menuItems.map((m) => ({ id: m.id, label: String(m.label).trim(), visible: m.visible === true })),
@@ -812,7 +803,6 @@ function addPet() {
           size: 462,
           balanceEnabled: false,
           whisperEnabled: false,
-          workStatusEnabled: true,
           mode: 'wander',
           display: 'both',
           menuItems: JSON.parse(JSON.stringify(DEFAULT_MENU_ITEMS)),

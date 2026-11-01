@@ -35,7 +35,6 @@ export function flattenConfigPets(merged: Record<string, Record<string, unknown>
         eventsRefreshSec: conf.eventsRefreshSec as Record<string, number> | undefined,
         physics: conf.physics as PhysicsParams | undefined,
         confineToScreen: conf.confineToScreen as boolean | undefined,
-        workStatusTexts: conf.workStatusTexts as string[][] | undefined,
         whisperModel: conf.whisperModel as ModelSelection | undefined,
         chatModel: conf.chatModel as ModelSelection | undefined,
         // 宠物可以自带 assetRoot 指向自己的素材目录（跨条目复用动画）；

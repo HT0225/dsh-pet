@@ -67,7 +67,7 @@ function preloadCommonAnimations() {
   for (const name of animations.idle || []) names.add(name);
   for (const name of animations.turn || []) names.add(name);
   for (const name of animations.clicks || []) names.add(name);
-  for (const a of (animations.moves?.actions || [])) names.add(a.name);
+  for (const a of animations.moves?.actions || []) names.add(a.name);
   const assetBase = BASE + '/thumb/' + encodeURIComponent(pet.assetRoot || pet.id) + '/';
   const ext = S.ANIMATION_EXT || '.webm';
   for (const name of names) {

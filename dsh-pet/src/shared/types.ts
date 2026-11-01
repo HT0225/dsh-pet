@@ -71,14 +71,14 @@ export interface Animations {
 
 /** 一只宠物（与 jsonc pets[i] 同形，position 嵌套）。
  *  可选段（animations / animationWeights / extra / assetRoot / eventsRefreshSec / physics / confineToScreen /
- *  workStatusTexts / whisperModel / chatModel）为渲染期派生或「文件定义宠物」专用：
+ *  whisperModel / chatModel）为渲染期派生或「文件定义宠物」专用：
  *  - animations / animationWeights / eventsRefreshSec / physics / confineToScreen / whisperModel / chatModel：所属条目的条目级字段，由配置合并
  *    （host readAllConfig / 客户端 flattenConfigPets）在拍平时吹进每只实例——多实例共享。
  *    其中 physics / confineToScreen / whisperImageEnabled / chatImageEnabled / chatImageLimit /
  *    chatMemoryRounds / whisperModel / chatModel / eventsRefreshSec 是**全局默认**：文件宠物条目的合并基座取**用户层**
  *    （main-config.jsonc），即"设置页改一次，所有宠物（含 pet pack）都生效"；种类文件仍可在自己
  *    顶层覆盖（见 host/config.ts 的 GLOBAL_DEFAULT_KEYS）。其余条目级字段（animations /
- *    whisperPrompt / memes / workStatusTexts …）的基座是**内置默认**，与用户层无关；
+ *    whisperPrompt / memes …）的基座是**内置默认**，与用户层无关；
  *  - extra: true 标记该宠物由 pet/ 目录文件定义：设置页不可编辑、保存时排除，
  *    由拍平逻辑统一打标，**永不出现在持久化配置里**；
  *  - assetRoot: 素材目录名（= 配置文件前缀 `<名>`，即 `pet/<名>-animation/`）；素材 URL
@@ -97,13 +97,10 @@ export interface Pet {
    *  缺失默认 true（内置默认开启：碎碎念每次生成会调用当前对话的模型，本地 LLM 单并发时
    *  会顶掉正在跑的任务的 KV cache，见 config.jsonc 注释——不需要的宠物请显式写 false） */
   whisperEnabled: boolean;
-  /** 是否启用工作状态联动：true=监听 DSH 会话事件（tool/call 等），按 animations.events.workStatus
-   *  数组切档位动画 + 气泡；false=禁用。缺失默认 true（内置默认开启）。监听不调用模型，无 KV cache 风险 */
-  workStatusEnabled: boolean;
   /** 宠物固定：true = 随机动画链不再抽「转向(turn) / 移动(move)」两档——宠物不自己翻朝向、
    *  也不自己走开，只播原地待机与随机小动作（这两档权重按 0 算，份额自然并入随机小动作）。
    *  **只影响随机链**：右键菜单点播（含「转向 / 移动」两项）、/anim 接口与命令、事件动画
-   *  （余额/碎碎念/工作状态）、点击回应与拖拽一律照常——用户主动触发的不受此限制。
+   *  （余额/碎碎念）、点击回应与拖拽一律照常——用户主动触发的不受此限制。
    *  缺失默认 false（保持原行为：会自己走、会自己翻） */
   fixedEnabled: boolean;
   /** 行为模式（三选一，取代设置页原「宠物固定」开关；缺失按 fixedEnabled 回落）：
@@ -131,10 +128,7 @@ export interface Pet {
   physics?: PhysicsParams;
   /** 全局默认：拖拽抛掷是否锁定在当前屏幕（归属规则同 physics） */
   confineToScreen?: boolean;
-  /** 条目级：工作状态气泡文案（二维数组，外层索引 = workStatus 档位 0..5，内层每档可多句随机抽；
-   *  host 合并已填默认，拍平时吹入；整字段缺失 = 不弹工作状态文本，只播动画） */
-  workStatusTexts?: string[][];
-  /** 全局默认：碎碎念单独指定的服务商 + 模型（host 合并已填默认，拍平时吹入；
+  /** 全局默认：碎碎念单独指定的服务商 + 模型（host 合并已填默认；
    *  provider 与 model 都为空 = 跟随当前对话的模型） */
   whisperModel?: ModelSelection;
   /** 全局默认：对话单独指定的服务商 + 模型（同上，都为空 = 跟随当前对话的模型） */

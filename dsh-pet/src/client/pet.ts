@@ -4,30 +4,12 @@
 // 配置唯一入口 = GET /dsh-pet-7340/config 的**成品聚合**（host readAllConfig 保证绝对正确）：
 // PetMulti 一次拉取 → flattenConfigPets 拍平成渲染列表，PetCard 直接读字段，零校验零兜底。
 // 纯逻辑（选择/移动几何/余额/拍平）来自 src/shared —— 与桌面模式共用同一份源码。
-import {
-  pick,
-  rollKind,
-  pickCategoryAction,
-  pickSlot,
-  isEventAnim,
-  poolIncludes,
-  nextWorkStatusAnim,
-} from '../shared/pickers';
+import { pick, rollKind, pickCategoryAction, pickSlot, isEventAnim } from '../shared/pickers';
 import { planMove } from '../shared/motion';
 import { flattenConfigPets, isWebVisible } from '../shared/config';
 import { balanceEventIndex, balancePercent, decideBalanceNotice, type BalanceState } from '../shared/balance';
 // 轮询统一状态 S：前端唯一的数据来源与渲染入口（拉取 / 拍平 / 比对都在 shared，两端同一份）
-import {
-  fetchState,
-  flattenCounters,
-  postAction,
-  readBalance,
-  readSay,
-  readAnim,
-  readWorkStatus,
-  takeChanged,
-} from '../shared/state';
-import { WORK_STATUS_INDEX, type WorkStatusSnapshot } from '../shared/work-status';
+import { fetchState, flattenCounters, postAction, readBalance, readSay, readAnim, takeChanged } from '../shared/state';
 import { makeBalanceBubble, makeWhisperBubble } from './bubble';
 import { clickScore, SCORE_MIN_SPEED, mountScorePopup, spawnScoreBurst } from '../shared/score-popup';
 import { CANVAS_H, FEET_Y, HIT_BOX, DRAG_THRESHOLD, PET_REF_WIDTH, ANIMATION_EXT } from '../shared/constants';
@@ -148,8 +130,6 @@ export function makePetUI(rt: {
     balance,
     balanceTick,
     balanceNoticeTick,
-    workStatus,
-    workStatusTick,
     say,
     sayTick,
     animCue,
@@ -160,8 +140,6 @@ export function makePetUI(rt: {
     balance: BalanceState | null;
     balanceTick: number;
     balanceNoticeTick: number;
-    workStatus: WorkStatusSnapshot | null;
-    workStatusTick: number;
     /** 本宠物的「说一句话」（碎碎念/命令气泡/对话回复三合一；容器从 S 分发下来） */
     say?: { text: string; image?: string; seq: number };
     sayTick: number;
@@ -203,10 +181,6 @@ export function makePetUI(rt: {
     // 碎碎念当前文本（本宠物独立生成的句子）+ 配图名称（开启配图时由 host 随机抽定，随文本一起来）
     const [whisperText, setWhisperText] = useState<string | null>(null);
     const [whisperImage, setWhisperImage] = useState<string | undefined>(undefined);
-    // 工作状态气泡：DSH 会话状态联动（workStatusEnabled 开启时）——终态 10s 自动收起、非终态常驻
-    const [workBubbleOn, setWorkBubbleOn] = useState(false);
-    const workBubbleTimerRef = useRef<number | null>(null);
-    const [workText, setWorkText] = useState<string | null>(null);
     // 右键菜单（统一自绘组件）：当前挂载的 close() 句柄，卸载/重开前清理
     const menuRef = useRef<{ close: () => void } | null>(null);
     // 对话弹窗（与桌面共用 shared 组件）：当前挂载的 close() 句柄，卸载/重开前清理
@@ -258,9 +232,6 @@ export function makePetUI(rt: {
     const pendingSquashRef = useRef(false);
     const animRef = useRef(anim);
     animRef.current = anim;
-    // workStatus 最新值同步：handleEnded 的 onended 闭包注册时可能早于状态更新，护栏用 ref 读当前值
-    const workStatusRef = useRef(workStatus);
-    workStatusRef.current = workStatus;
     // fetch+blob 素材加载：两个视频槽各自的 blob URL（换新前 revoke 旧 URL，卸载时全部 revoke）
     const blobUrlRef = useRef<{ a: string | null; b: string | null }>({ a: null, b: null });
     // 卸载竞态防护：mountedRef 由 effect 维护（兼容 StrictMode 双挂载）；inflightRef 记录在途 fetch，
@@ -286,7 +257,7 @@ export function makePetUI(rt: {
       const target = frontRef.current === 0 ? videoBRef : videoARef;
       const el = target.current;
       if (!el) return;
-      // 诊断：事件池动画被切换（含 workStatus 触发/循环续播/其他事件顶替），once 反映 loop 语义
+      // 诊断：事件池动画被切换（含余额/碎碎念触发/其他事件顶替），once 反映 loop 语义
       const inEvents = isEventAnim(petAnims.events, next);
       if (inEvents) {
         console.log(
@@ -484,106 +455,6 @@ export function makePetUI(rt: {
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [balanceNoticeTick]);
 
-    // 工作状态联动：容器统一轮询 /state 的 sections.workStatus 递增 workStatusTick → 本宠物（workStatusEnabled 开启时）
-    // 按 events.workStatus 档位播动画 + 弹文本气泡。
-    // 气泡驻留语义：thinking/working/result/waiting（"事情还没完"）常驻显示，直到状态切走；
-    //   success/error（"这事结束了"）10s 自动收起；
-    //   state=null（空闲，回合 aborted 等）收起气泡回待机。
-    // 动画循环语义：进行中档位循环播（once=false），终态档位播一遍（once=true）回 idle 链。
-    const prevWorkTickRef = useRef(0);
-    // 调试日志：上一档位（null=空闲；undefined=启动后首次触发，显示为 null）
-    const prevWorkStateRef = useRef<string | null | undefined>(undefined);
-    useEffect(() => {
-      if (!cfg.workStatusEnabled) return; // 未启用工作状态联动 -> 该宠物完全免疫
-      if (workStatusTick === 0 || workStatusTick === prevWorkTickRef.current) return;
-      prevWorkTickRef.current = workStatusTick;
-      if (!workStatus || workStatus.state === null) {
-        // 调试：状态回空闲（仅打印切换日志；动画改成"播完即停"，见下）
-        console.log(
-          '[dsh-pet] ' +
-            new Date().toTimeString().slice(0, 8) +
-            ' pet=' +
-            cfg.id +
-            ' ' +
-            (prevWorkStateRef.current ?? 'null') +
-            '->null    播完即停（回待机，收起气泡）',
-        );
-        prevWorkStateRef.current = null;
-        // 回空闲：把正在**循环播**的进行中档位动画改成"播完即停"。
-        // 进行中档位走 setOnce(false)（el.loop=true、el.onended=null），ended 永不触发；而这里不切
-        // 动画（原设计"由常规动画链回待机"），链因此拿不到推进信号 —— 宠物会一直卡在那段工作动画上，
-        // 不交互就回不去（issue #61 报告的症状）。这里只把当前段改成播完即停：它结束后自然走
-        // handleEnded → resumeWorkStatusAnim() 返回 false → 回 idle；工作期间的原生 loop 不受影响。
-        // 与桌面端 runtime/electron-helper/events.js 的空闲分支同一处修复，两端语义保持一致。
-        if (poolIncludes(petAnims.events?.workStatus ?? [], animRef.current)) {
-          const front = frontRef.current === 0 ? videoARef.current : videoBRef.current;
-          if (front) {
-            front.loop = false;
-            front.onended = handleEnded;
-          }
-        }
-        // 空闲：收起常驻气泡
-        if (workBubbleTimerRef.current !== null) window.clearTimeout(workBubbleTimerRef.current);
-        workBubbleTimerRef.current = null;
-        setWorkText(null);
-        setWorkBubbleOn(false);
-        return;
-      }
-      const pool = petAnims.events?.workStatus;
-      if (!pool || pool.length === 0) {
-        console.error('[dsh-pet] 配置缺少 animations.events.workStatus，无法播放工作状态动画');
-        return;
-      }
-      const idx = WORK_STATUS_INDEX[workStatus.state];
-      const slot = pool[idx];
-      if (slot === undefined) {
-        console.error('[dsh-pet] work-status 档位索引越界：state=' + workStatus.state + ' idx=' + idx);
-        return;
-      }
-      const name = pickSlot(slot, animRef.current); // 数组槽位档内随机抽 1，且避开当前正播动画（避免连续重复）
-      console.log(
-        '[dsh-pet] ' +
-          new Date().toTimeString().slice(0, 8) +
-          ' pet=' +
-          cfg.id +
-          ' ' +
-          (prevWorkStateRef.current ?? 'null') +
-          '->' +
-          workStatus.state +
-          '    ' +
-          name,
-      );
-      const stateChanged = prevWorkStateRef.current !== workStatus.state;
-      prevWorkStateRef.current = workStatus.state;
-      stopMove();
-      // 气泡文本：任务详情（todo/write 提供，如"正在做 X"）优先，否则从条目级配置
-      // workStatusTexts[档位]（数组）随机抽一句；整字段/整档缺失 = 不弹文本，只播动画。
-      const textGroup = Array.isArray(cfg.workStatusTexts) ? cfg.workStatusTexts[idx] : undefined;
-      const configuredText =
-        Array.isArray(textGroup) && textGroup.length > 0
-          ? textGroup[Math.floor(Math.random() * textGroup.length)]
-          : undefined;
-      // 文本总是更新（任务详情可能在同一状态下变化）
-      setWorkText(workStatus.task ?? configuredText ?? null);
-      const terminal = workStatus.state === 'success' || workStatus.state === 'error';
-      // 气泡点亮/收起只在状态变化时动作：同状态后续 tick（todo 文案更新、其它会话事件搅动 ts）
-      // 不重新点亮**已自动收起的终态气泡**——否则"任务完成"的气泡会被后续 ts 变化反复弹回（Bug 2）；
-      // 非终态同状态 tick 气泡本就常驻，无需重复点亮。
-      if (stateChanged) {
-        setWorkBubbleOn(true);
-        if (workBubbleTimerRef.current !== null) window.clearTimeout(workBubbleTimerRef.current);
-        workBubbleTimerRef.current = terminal
-          ? window.setTimeout(() => setWorkBubbleOn(false), BUBBLE_DURATION_MS)
-          : null; // 非终态：常驻，不设自动收起
-      }
-      // 循环语义：终态播一遍回 idle（once=true）；非终态单候选档位 once=false 无限循环；
-      // 非终态多候选档位 once=true 播一遍 → ended 由 handleEnded 护栏轮换到下一候选（长时间状态不单段重复）
-      const rotating = !terminal && Array.isArray(slot) && slot.length > 1;
-      setOnce(terminal || rotating);
-      setAnim(name);
-      // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [workStatusTick]);
-
     // 说话（碎碎念周期 / 命令气泡 / 对话回复**三合一**）：容器统一轮询 /state 后，把属于本宠物的
     // pets.<id>.say 分发下来；seq 变化即播说话动画 + 弹气泡（10s）。
     // 改造前这里是两条独立轮询（/whisper 周期 + /broadcast 1s）、host 侧也是两个缓存；
@@ -700,27 +571,6 @@ export function makePetUI(rt: {
       setSeq((s) => s + 1);
     };
 
-    // 互动打断后恢复：workStatus 非终态（thinking/working/result/waiting）期间，点击/拖拽等瞬时
-    // 互动结束应立即回到对应档位循环动画（打断-恢复语义）；无状态/终态返回 false 不接管，
-    // 调用方走原逻辑（回 idle / 随机池）。
-    const resumeWorkStatusAnim = (): boolean => {
-      const ws = workStatusRef.current;
-      if (!ws || !ws.state || ws.state === 'success' || ws.state === 'error') return false;
-      const pool = petAnims.events?.workStatus;
-      if (!pool || pool.length === 0) return false;
-      const idx = WORK_STATUS_INDEX[ws.state];
-      const slot = pool[idx];
-      if (slot === undefined) return false;
-      const name = pickSlot(slot, animRef.current); // 互动结束后恢复档位循环：数组槽位档内随机（避开当前正播动画）
-      console.log(
-        '[dsh-pet] ' + new Date().toTimeString().slice(0, 8) + ' pet=' + cfg.id + ' 互动结束恢复状态动画: ' + name,
-      );
-      // 多候选档位恢复后同样走 ended 轮换（once=true 播一遍 → 护栏换下一候选）；单候选/单动画维持无限循环
-      setOnce(Array.isArray(slot) && slot.length > 1);
-      setAnim(name);
-      return true;
-    };
-
     const handleEnded = (e?: Event) => {
       // 只认前台视频触发的 ended：后台（被降级停播）视频即便有残留事件也一律丢弃，防止掐断当前动画
       const evEl = e && (e.currentTarget as HTMLVideoElement | null);
@@ -729,59 +579,16 @@ export function makePetUI(rt: {
       if (dragRef.current.active) return;
       // 事件动画播完：回 idle（与 drag/clicks 同分支，不进入随机链）；气泡由定时器自动消失，与动画解耦
       const isEvent = isEventAnim(animations.events, animRef.current);
-      // 工作状态循环护栏：非终态档位（thinking/working/result/waiting）期间，workStatus 事件动画
-      // 禁止“播完回 idle”——一旦意外触发 ended（loop 被某种原因掐断/once 被误置 true），
-      // 立即重设循环续播，直到状态真正切走（success/error/空闲）。其余事件动画仍按原语义回 idle。
-      const wsNow = workStatusRef.current;
-      if (isEvent && wsNow && wsNow.state && wsNow.state !== 'success' && wsNow.state !== 'error') {
-        // 多候选档位：播完一段自动轮换到下一候选（排除当前段，避免连抽）——长时间状态不单段重复
-        const nextWork = nextWorkStatusAnim(animations.events?.workStatus ?? [], animRef.current);
-        if (nextWork !== null) {
-          console.log(
-            '[dsh-pet] ' +
-              new Date().toTimeString().slice(0, 8) +
-              ' pet=' +
-              cfg.id +
-              ' workStatus 档内轮换: ' +
-              animRef.current +
-              ' -> ' +
-              nextWork,
-          );
-          setOnce(true); // 保持 once=true：下一段播完再 ended → 再轮换
-          setAnim(nextWork);
-          setSeq((s) => s + 1);
-          return;
-        }
-        // 单候选/单动画档位（意外 ended：loop 被掐断/once 误置 true）：原护栏语义续播同一段
-        if (poolIncludes(animations.events?.workStatus ?? [], animRef.current)) {
-          console.log(
-            '[dsh-pet] ' +
-              new Date().toTimeString().slice(0, 8) +
-              ' pet=' +
-              cfg.id +
-              ' workStatus 循环续播: ' +
-              animRef.current,
-          );
-          setOnce(false);
-          setSeq((s) => s + 1);
-          return;
-        }
-      }
       if (isEvent) {
-        // 诊断：事件动画 ended 落地（余额/碎碎念/终态 workStatus 走到这里；非终态走上面护栏续播）
+        // 诊断：事件动画 ended 落地（余额/碎碎念走到这里）
         console.log(
           '[dsh-pet] ' +
             new Date().toTimeString().slice(0, 8) +
             ' pet=' +
             cfg.id +
             ' 事件动画播完 ended anim=' +
-            animRef.current +
-            ' ws=' +
-            ((workStatusRef.current && workStatusRef.current.state) || 'null'),
+            animRef.current,
         );
-        // 事件动画播完但 workStatus 仍处于非终态（余额/碎碎念等抢占播完）：立即恢复档位循环动画，
-        // 绝不留进随机链——否则长事件期间当前状态不变（ts 不变），随机链会一直播到状态切换才被拉回
-        if (resumeWorkStatusAnim()) return;
         if (animations.idle.length) setAnim(pick(animations.idle, animRef.current));
         setOnce(true);
         setSeq((s) => s + 1);
@@ -793,8 +600,7 @@ export function makePetUI(rt: {
         facingRef.current = next; // 立即同步：翻转后的 pickNext 用新朝向过滤 noMirror（右侧不选文字类）
       }
       if (animations.drag.includes(animRef.current) || animations.clicks.includes(animRef.current)) {
-        // 互动动画播完：workStatus 非终态时恢复状态循环，否则回 idle（原语义）
-        if (resumeWorkStatusAnim()) return;
+        // 互动动画播完：回 idle（原语义）
         if (animations.idle.length) setAnim(pick(animations.idle, animRef.current));
         setOnce(true);
         setSeq((s) => s + 1);
@@ -1301,12 +1107,10 @@ export function makePetUI(rt: {
         setDragging(false);
         const stageEl = stageRef.current;
         if (stageEl) stageEl.style.transform = 'translateY(' + bottomPad + 'px)';
-        // 拖拽松手：workStatus 非终态时恢复状态循环；否则播一遍待机 → ended → 回随机链
+        // 拖拽松手：播一遍待机 → ended → 回随机链
         // （once=true；旧实现 once=false 无限循环，ended 永不触发、随机链永远回不来——历史卡死 bug）
-        if (!resumeWorkStatusAnim()) {
-          if (petAnims.idle.length) setAnim(pick(petAnims.idle, animRef.current));
-          setOnce(true);
-        }
+        if (petAnims.idle.length) setAnim(pick(petAnims.idle, animRef.current));
+        setOnce(true);
         // 释放位置 = 弹簧跟随的实时包围盒左上角（不是指针目标：跟手滞后时落点跟随宠物实际位置）
         const bx = boxPxRef.current;
         const px = bx ? bx.x : e.clientX - d.offX - halfW;
@@ -1507,16 +1311,10 @@ export function makePetUI(rt: {
         })()
       : {};
     // ---- 气泡单槽（同一时刻只渲染一个）----
-    // 三种气泡共用同一套定位 CSS（bubble.ts 的 .dsh-pet-bubble：同一个 left/bottom/z-index），
+    // 两种气泡共用同一套定位 CSS（bubble.ts 的 .dsh-pet-bubble：同一个 left/bottom/z-index），
     // 同时渲染只会叠在同一个坐标上互相遮盖——所以这里按优先级挑一个出来渲染，其余不挂载。
-    // 优先级：终态任务 > 碎碎念/对话 > 余额 > 非终态任务。
-    // 为什么终态任务不让位：完成/失败气泡只活 10s，被事件顶掉就彻底看不到了；非终态任务气泡
-    // 常驻（不设自动收起），让位 10s 零损失。与桌面端 sprite.js 的 renderBubble 同一套优先级。
-    const workTerminal = workStatus?.state === 'success' || workStatus?.state === 'error';
+    // 优先级：碎碎念/对话 > 余额。
     const bubbleNode = (() => {
-      if (workTerminal && workBubbleOn && workText && cfg.workStatusEnabled) {
-        return h(WhisperBubble, { text: workText, on: workBubbleOn });
-      }
       if (whisperBubbleOn && whisperText) {
         // assetRoot：配图去哪个表情包目录链取（种类独占 → 用户目录 → 包内），与动画素材同一套归属
         return h(WhisperBubble, {
@@ -1528,9 +1326,6 @@ export function makePetUI(rt: {
       }
       if (bubbleOn && balance && cfg.balanceEnabled) {
         return h(BalanceBubble, { state: balance, on: bubbleOn });
-      }
-      if (workBubbleOn && workText && cfg.workStatusEnabled) {
-        return h(WhisperBubble, { text: workText, on: workBubbleOn });
       }
       return null;
     })();
@@ -1629,9 +1424,6 @@ export function makePetUI(rt: {
         console.error('[dsh-pet] 余额查询失败 reason=' + state.reason + (state.message ? ' ' + state.message : ''));
       }
     };
-    // 工作状态：容器统一轮询 /state 的 sections.workStatus，快照 + tick 递增驱动各宠物播档位动画
-    const [workStatus, setWorkStatus] = useState<WorkStatusSnapshot | null>(null);
-    const [workStatusTick, setWorkStatusTick] = useState(0);
     // 说话（碎碎念 / 命令气泡 / 对话回复三合一）：容器统一轮询 /state 的 pets.<id>.say，
     // 按宠物分发到对应 PetCard（sayRef + sayTick；见下方统一轮询与 PetCard 的 say 分支）。
 
@@ -1717,12 +1509,6 @@ export function makePetUI(rt: {
             if (path === 'sections.balance') {
               const hit = readBalance(leaf);
               if (hit) applyBalanceRef.current(hit.state, hit.manual);
-            } else if (path === 'sections.workStatus') {
-              const snap = readWorkStatus(leaf);
-              if (snap) {
-                setWorkStatus(snap);
-                setWorkStatusTick((t) => t + 1); // 任何变化都触发（含回到空闲：用于收起常驻气泡）
-              }
             } else if (path === 'sections.notify') {
               // 系统通知（单槽：同一秒多条只留最后一条，由 host 决定）→ 弹 toast（内部有开关/聚焦/权限门）
               notifyFromFrame(leaf.data);
@@ -1769,8 +1555,6 @@ export function makePetUI(rt: {
             balance,
             balanceTick,
             balanceNoticeTick,
-            workStatus,
-            workStatusTick,
             say: sayRef.current[p.id],
             sayTick,
             animCue: animCueRef.current[p.id],

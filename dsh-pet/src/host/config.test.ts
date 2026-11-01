@@ -37,7 +37,6 @@ const BASE = {
       size: 462,
       balanceEnabled: false,
       whisperEnabled: false,
-      workStatusEnabled: false,
       fixedEnabled: false,
       display: 'web',
       // 菜单两字段与生产 assets/config.jsonc 同形（内置默认必须含它们：
@@ -61,7 +60,6 @@ const BASE = {
     events: {
       balance: ['余额A'],
       whisper: ['碎碎念A'],
-      workStatus: ['工作A', '工作B'],
     },
   },
   animationWeights: { idle: 10, turn: 5, move: 5 },
@@ -77,7 +75,6 @@ const BASE = {
   chatMemoryRounds: 4,
   notificationsEnabled: true,
   eventsRefreshSec: { balance: 1800, whisper: 300 },
-  workStatusTexts: [['在干活']],
 };
 
 /** 与 BASE.animations 同构、仅替换 events 的用户层 animations（顶层字段整段替换，故必须完整） */
@@ -87,8 +84,8 @@ function animationsWithEvents(events: unknown): Record<string, unknown> {
 
 interface Suite {
   overlay: Record<string, unknown>;
-  /** 期望合并后 events.workStatus 与哪个对象一致 */
-  expectWorkStatus: unknown[];
+  /** 期望合并后 events.whisper 与哪个对象一致（events 槽位校验的被测目标） */
+  expectWhisper: unknown[];
 }
 
 function cases(suite: Suite): void {
@@ -102,10 +99,10 @@ function cases(suite: Suite): void {
     writeFileSync(paths.defaultFile, JSON.stringify(BASE));
     writeFileSync(paths.userFile, JSON.stringify(suite.overlay));
     const merged = readAllConfig(paths);
-    const workStatus = (merged.main.animations as Record<string, unknown>).events as {
-      workStatus: unknown[];
+    const whisper = (merged.main.animations as Record<string, unknown>).events as {
+      whisper: unknown[];
     };
-    assert.deepEqual(workStatus.workStatus, suite.expectWorkStatus);
+    assert.deepEqual(whisper.whisper, suite.expectWhisper);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -114,8 +111,14 @@ function cases(suite: Suite): void {
 describe('readAllConfig —— events 槽位 string | string[] 校验', () => {
   test('字符串槽位原样放行（原行为不变）', () => {
     cases({
-      overlay: { animations: animationsWithEvents({ workStatus: ['工作A', '工作B'] }) },
-      expectWorkStatus: ['工作A', '工作B'],
+      overlay: {
+        animations: animationsWithEvents({
+          // events.balance 是必填非空数组（校验硬要求），任何 events overlay 都要带上
+          balance: BASE.animations.events.balance,
+          whisper: ['碎A', '碎B'],
+        }),
+      },
+      expectWhisper: ['碎A', '碎B'],
     });
   });
 
@@ -123,41 +126,46 @@ describe('readAllConfig —— events 槽位 string | string[] 校验', () => {
     cases({
       overlay: {
         animations: animationsWithEvents({
-          balance: BASE.animations.events.balance, // 既有规则：events.balance 必填非空数组（用户改 workStatus 会保留）
-          whisper: BASE.animations.events.whisper,
-          workStatus: [['工作思考', '开始工作'], '认真工作', '长时间工作看表', '工作被打扰', '工作结束', '摸鱼被抓'],
+          balance: BASE.animations.events.balance, // 既有规则：events.balance 必填非空数组
+          whisper: [['碎思考', '碎开始'], '碎认真', '碎长时间', '碎被打扰', '碎结束', '碎摸鱼'],
         }),
       },
-      expectWorkStatus: [['工作思考', '开始工作'], '认真工作', '长时间工作看表', '工作被打扰', '工作结束', '摸鱼被抓'],
+      expectWhisper: [['碎思考', '碎开始'], '碎认真', '碎长时间', '碎被打扰', '碎结束', '碎摸鱼'],
     });
   });
 
   test('空字符串槽位非法 → animations 整段回退默认', () => {
     cases({
-      overlay: { animations: animationsWithEvents({ workStatus: ['工作A', ''] }) },
-      expectWorkStatus: BASE.animations.events.workStatus,
+      overlay: { animations: animationsWithEvents({ balance: BASE.animations.events.balance, whisper: ['碎A', ''] }) },
+      expectWhisper: BASE.animations.events.whisper,
     });
   });
 
   test('空数组槽位非法 → 整段回退默认', () => {
     cases({
-      overlay: { animations: animationsWithEvents({ workStatus: [['工作A'], []] }) },
-      expectWorkStatus: BASE.animations.events.workStatus,
+      overlay: {
+        animations: animationsWithEvents({ balance: BASE.animations.events.balance, whisper: [['碎A'], []] }),
+      },
+      expectWhisper: BASE.animations.events.whisper,
     });
   });
 
   test('数组内空字符串成员非法 → 整段回退默认', () => {
     cases({
-      overlay: { animations: animationsWithEvents({ workStatus: [['工作A', ''], '工作B'] }) },
-      expectWorkStatus: BASE.animations.events.workStatus,
+      overlay: {
+        animations: animationsWithEvents({ balance: BASE.animations.events.balance, whisper: [['碎A', ''], '碎B'] }),
+      },
+      expectWhisper: BASE.animations.events.whisper,
     });
   });
 
   test('数字/对象槽位非法 → 整段回退默认', () => {
     for (const bad of [42 as unknown, { name: 'x' } as unknown, null as unknown, true as unknown]) {
       cases({
-        overlay: { animations: animationsWithEvents({ workStatus: [bad, '工作B'] }) },
-        expectWorkStatus: BASE.animations.events.workStatus,
+        overlay: {
+          animations: animationsWithEvents({ balance: BASE.animations.events.balance, whisper: [bad, '碎B'] }),
+        },
+        expectWhisper: BASE.animations.events.whisper,
       });
     }
   });
@@ -167,7 +175,7 @@ describe('readAllConfig —— events 缺失仍回退默认（既有行为不回
   test('用户层完全没写 animations → 用内置默认', () => {
     cases({
       overlay: { whisperPrompt: '改个提示词' },
-      expectWorkStatus: BASE.animations.events.workStatus,
+      expectWhisper: BASE.animations.events.whisper,
     });
   });
 });
@@ -1039,14 +1047,12 @@ describe('文件宠物条目 —— 全局默认（用户层作基座）+ 种类
         whisperPrompt: '用户层的人设',
         chatMemoryRounds: 9,
         memes: { 用户图: '用户层的表情包' },
-        workStatusTexts: [['用户层的文案']],
       },
       pack: PACK,
     });
     const pig = out.pig;
     assert.equal(pig.whisperPrompt, BASE.whisperPrompt, '人设：种类用内置默认，不吃用户层');
     assert.deepEqual(pig.memes, BASE_FULL.memes, '表情包：种类用内置默认');
-    assert.deepEqual(pig.workStatusTexts, BASE.workStatusTexts, '文案：种类用内置默认');
     // 对照：main 拿到的是用户层那份
     assert.equal(out.main.whisperPrompt, '用户层的人设');
     assert.deepEqual(out.main.memes, { 用户图: '用户层的表情包' });

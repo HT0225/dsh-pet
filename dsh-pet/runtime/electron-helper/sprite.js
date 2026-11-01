@@ -128,15 +128,6 @@ class PetSprite {
     this.whisperText = '';
     // 配图名称（配置 memes 的键；whisperImageEnabled 开启时由 host 随机抽定，随文本一起来）
     this.whisperImage = '';
-    // 工作状态联动（DSH 会话状态）：容器 1s 轮询 /state 递增 workTick → 本宠物按档位播动画+气泡。
-    // 气泡单槽优先级 终态任务 > whisper > balance > 非终态任务（见 renderBubble）；
-    // workStatusEnabled 未启用时完全免疫（与浏览器一致）
-    this.workOn = false;
-    this.workTimer = null;
-    this.workText = null;
-    this.workState = null; // 最近一次工作状态（互动/事件动画播完恢复档位循环用）
-    this.prevWorkState = null; // 上一档状态（气泡只在状态变化时点亮/收起，Bug 2）
-    this.prevWorkTick = 0;
     // 对话弹窗（shared 组件）：当前挂载的 close() 句柄 + 开启标记
     // （chatOpen 是穿透守卫：弹窗是窗口内 DOM，期间整窗保持可交互，与 menuOpen 同语义——否则
     //   光标移到输入框（不在身体命中区）就会被 onMouseMove 翻回穿透，点击全被透传）
@@ -277,7 +268,6 @@ class PetSprite {
     this.ac.abort();
     if (this.bubbleTimer !== null) window.clearTimeout(this.bubbleTimer);
     if (this.whisperTimer !== null) window.clearTimeout(this.whisperTimer);
-    if (this.workTimer !== null) window.clearTimeout(this.workTimer);
     if (this.chatClose) {
       this.chatClose();
       this.chatClose = null;
@@ -568,29 +558,6 @@ class PetSprite {
     // 事件动画播完：回 idle（与 drag/clicks 同分支，不进随机链）；气泡由定时器自动消失，与动画解耦
     const isEvent = S.isEventAnim(animations.events, this.anim);
     if (isEvent) {
-      // 工作状态多候选档位：播完一段自动轮换到下一候选（排除当前段，避免连抽），继续循环——
-      // 长时间状态不单段重复（与浏览器 ended 护栏共用同一决策 nextWorkStatusAnim）。
-      // 仅非终态档位轮换；终态（success/error）播完一次即结束，绝不轮换续播。单候选档位由
-      // loop 无限循环（不触发 ended，不会走到这里）。
-      const nonTerminal = this.workState && this.workState !== 'success' && this.workState !== 'error';
-      const nextWork = nonTerminal ? S.nextWorkStatusAnim(animations.events?.workStatus ?? [], this.anim) : null;
-      if (nextWork !== null) {
-        console.log(
-          '[dsh-pet] ' +
-            new Date().toTimeString().slice(0, 8) +
-            ' pet=' +
-            this.pet.id +
-            ' workStatus 档内轮换: ' +
-            this.anim +
-            ' -> ' +
-            nextWork,
-        );
-        this.playOnce(nextWork); // 继续播一遍（once=true）→ ended 再轮换
-        return;
-      }
-      // 非 workStatus 事件动画（余额/碎碎念）播完：workStatus 仍非终态 → 立即恢复档位循环动画，
-      // 不进随机链（长事件期间状态不变，随机链会一直播到状态切换才被拉回）
-      if (this.resumeWorkStatusAnim()) return;
       if (animations.idle.length) this.playOnce(S.pick(animations.idle, this.anim));
       return;
     }
@@ -599,33 +566,11 @@ class PetSprite {
       this.facing = next; // 立即同步：翻转后的 pickNext 用新朝向过滤 noMirror
     }
     if (animations.drag.includes(this.anim) || animations.clicks.includes(this.anim)) {
-      // 互动动画播完：workStatus 非终态时恢复状态循环，否则回 idle（与浏览器同一语义）
-      if (this.resumeWorkStatusAnim()) return;
+      // 互动动画播完：回 idle（与浏览器同一语义）
       if (animations.idle.length) this.playOnce(S.pick(animations.idle, this.anim));
       return;
     }
     this.playIdle();
-  }
-
-  // 互动/事件动画播完后恢复 workStatus 档位循环：非终态 → 按当前状态档位重选动画（多候选档内
-  // 随机并避开当前段）；终态/空闲 → false 不接管，调用方走原逻辑（回 idle / 随机池，与浏览器一致）。
-  resumeWorkStatusAnim() {
-    const state = this.workState;
-    if (!state || state === 'success' || state === 'error') return false;
-    const pool = this.animations.events?.workStatus;
-    if (!pool || pool.length === 0) return false;
-    const idx = S.WORK_STATUS_INDEX[state];
-    const slot = pool[idx];
-    if (slot === undefined) return false;
-    const name = S.pickSlot(slot, this.anim); // 避开当前正播动画（避免连续重复）
-    console.log(
-      '[dsh-pet] ' + new Date().toTimeString().slice(0, 8) + ' pet=' + this.pet.id + ' 恢复工作状态动画: ' + name,
-    );
-    const rotating = Array.isArray(slot) && slot.length > 1;
-    if (rotating)
-      this.playOnce(name); // 多候选：播完由 handleEnded 轮换
-    else this.switchTo(name, false); // 单候选：无限循环
-    return true;
   }
 
   // ---- 漫游（rAF 驱动，动画首尾各 leadSec/tailSec 秒原地不动；几何在 shared/planMove） ----
@@ -826,7 +771,6 @@ class PetSprite {
     if (this.animations.clicks.includes(anim)) this.playOnce(anim);
   }
 
-
   /** 模式切换（右键菜单「模式」叶子）：切完立刻按新模式重掷动画链，并把选择写回配置。
    *  同模式点击 = 空操作（不发请求）。 */
   setMode(mode) {
@@ -967,9 +911,12 @@ class PetSprite {
             if (pid === this.pet.id || !s || s.pos == null) continue;
             const ts = s.throwState; // 飞行中才有速度；静止 = 0
             othersSource[pid] = {
-              x: s.pos.x, y: s.pos.y,
-              vx: ts ? ts.vx : 0, vy: ts ? ts.vy : 0,
-              size: s.size, bottomPad: s.bottomPad,
+              x: s.pos.x,
+              y: s.pos.y,
+              vx: ts ? ts.vx : 0,
+              vy: ts ? ts.vy : 0,
+              size: s.size,
+              bottomPad: s.bottomPad,
             };
           }
         } else {
@@ -1215,12 +1162,10 @@ class PetSprite {
           yUp: e.screenY,
         };
       }
-      // 拖拽松手：workStatus 非终态时恢复状态循环，否则回 idle（与浏览器 handlePointerUp 一致）
+      // 拖拽松手：回 idle（与浏览器 handlePointerUp 一致）
       // 修复：旧实现 switchTo(idle,false)（loop=true，ended 永不触发）→ 随机链永远回不来，
       // 永远卡在同一段待机动画；改为 playOnce（once=true）播一遍 → ended → handleEnded → playIdle 随机链
-      if (!this.resumeWorkStatusAnim()) {
-        if (this.animations.idle.length) this.playOnce(S.pick(this.animations.idle, this.anim));
-      }
+      if (this.animations.idle.length) this.playOnce(S.pick(this.animations.idle, this.anim));
       // 释放位置 = 弹簧跟随后的实际包围盒左上角（this.pos 实时；不是指针目标——
       // 跟手滞后时落点跟随宠物实际位置，与浏览器 boxPx 同语义）
       const px = this.pos.x;
@@ -1684,39 +1629,29 @@ class PetSprite {
   }
 
   renderBubble() {
-    // 气泡单槽：同一时刻只显示一个（优先级：终态任务 > 碎碎念/对话 > 余额 > 非终态任务）。
-    // 为什么终态任务不让位：完成/失败气泡只活 10s，被事件顶掉就彻底看不到了；非终态任务气泡
-    // 常驻（不设自动收起），让位 10s 零损失。与浏览器 src/client/pet.ts 的单槽优先级同一套。
+    // 气泡单槽：同一时刻只显示一个（优先级：碎碎念/对话 > 余额）。
     // 工作气泡与碎碎念同款弹窗样式：宽度自适应 + 自动换行（is-whisper：正常 white-space、宽随内容）
     // 配图标记交给 CSS：带图时取消 min-width（样式在 shared 的 MEME_BUBBLE_CSS，两端同一份）。
     // 图片 URL 与视频同规则：传 BASE 前缀（桌面是 file:// 页面，必须绝对地址）
     // 素材根同理（配图的归属与动画一致：pet/<素材根>-memes/ 独占 → 用户目录 → 包内）
-    const workOn = !!(this.workOn && this.workText);
     const whisperOn = !!(this.whisperOn && this.whisperView);
     const balanceOn = !!(this.bubbleOn && this.balanceView);
-    const workTerminal = this.workState === 'success' || this.workState === 'error';
-    const slot =
-      workTerminal && workOn ? 'work' : whisperOn ? 'whisper' : balanceOn ? 'balance' : workOn ? 'work' : 'none';
+    const slot = whisperOn ? 'whisper' : balanceOn ? 'balance' : 'none';
     const whisperImg = slot === 'whisper' ? S.createMemeImage(this.whisperImage, BASE, this.assetRoot) : null;
     this.bubble.classList.toggle(
       'is-whisper',
       // 余额「文字说明」（不可用状态）同样要换行变体：默认 nowrap 会把长文案顶出宠物宽度
-      slot === 'whisper' || slot === 'work' || (slot === 'balance' && this.balanceWrap),
+      slot === 'whisper' || (slot === 'balance' && this.balanceWrap),
     );
     this.bubble.classList.toggle(S.MEME_BUBBLE_CLASS, !!whisperImg);
     if (slot === 'none') {
-      // 三者都没有可显示的内容：隐藏（不占位，也就不会挡住任何一层）
+      // 都没有可显示的内容：隐藏（不占位，也就不会挡住任何一层）
       this.bubble.classList.remove('is-on');
       window.__dshPetDebug.lastBubbleTitle = '';
       return;
     }
     this.bubble.innerHTML = '';
-    if (slot === 'work') {
-      const line = document.createElement('div');
-      line.className = 'pet-bub-row';
-      line.textContent = this.workText;
-      this.bubble.appendChild(line);
-    } else if (slot === 'whisper') {
+    if (slot === 'whisper') {
       // 配图（shared 生成的 <img> + 共用样式）：先看图再读话，符合"配图"的阅读顺序
       if (whisperImg) this.bubble.appendChild(whisperImg);
       const line = document.createElement('div');
