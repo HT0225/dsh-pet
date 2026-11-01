@@ -127,6 +127,47 @@ const PACKAGE_MEMES_DIR = join(PACKAGE_ROOT_ASSETS, 'memes');
 /** 路由前缀 */
 const ROUTE_PREFIX = '/dsh-pet-7340';
 
+/** 普通对象判定（数组与 null 都不算）：记忆文件的桶/条目形状校验用 */
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** 记忆文件结构：{ <种类桶 assetRoot ?? petId>: { <实例 id>: { messages } } } */
+export type MemoryStore = Record<string, Record<string, { messages: ChatMemoryMessage[] }>>;
+
+/**
+ * 把解析后的记忆 JSON **清成合法结构**（上游 f913c23）。
+ *
+ * 记忆文件可能"合法 JSON 但形状不对"：根是数组、桶不是对象、条目不是对象、messages 不是数组。
+ * 旧实现照单全收，随后 `messages.slice()` 直接抛 `slice is not a function`，一条坏数据就把
+ * 整条对话接口打挂。这里逐层摘掉坏形状：坏桶/坏条目直接丢弃，messages 非数组换成空数组。
+ *
+ * @returns clean = 清理后的结构；repaired = 是否发生过清理（调用方据此打日志）
+ */
+export function sanitizeMemoryStore(parsed: unknown): { clean: MemoryStore; repaired: boolean } {
+  if (!isPlainObject(parsed)) return { clean: {}, repaired: true };
+  let repaired = false;
+  const clean: MemoryStore = {};
+  for (const [bucketKey, bucket] of Object.entries(parsed)) {
+    if (!isPlainObject(bucket)) {
+      repaired = true;
+      continue;
+    }
+    const cleanBucket: Record<string, { messages: ChatMemoryMessage[] }> = {};
+    for (const [petKey, entry] of Object.entries(bucket)) {
+      if (!isPlainObject(entry)) {
+        repaired = true;
+        continue;
+      }
+      const messages = Array.isArray(entry.messages) ? entry.messages : [];
+      if (!Array.isArray(entry.messages)) repaired = true;
+      cleanBucket[petKey] = { messages: messages as ChatMemoryMessage[] };
+    }
+    clean[bucketKey] = cleanBucket;
+  }
+  return { clean, repaired };
+}
+
 /** 不同扩展名对应的 Content-Type 映射 */
 const MIME: Record<string, string> = {
   '.webm': 'video/webm',
@@ -420,29 +461,53 @@ export function apply(ctx: any): void {
   // 对话写操作串行队列：read-modify-write 排队执行，防两端同时对话时交错写盘
   let chatQueue: Promise<void> = Promise.resolve();
 
-  /** 读记忆文件：不存在 → 空；损坏 → 显式报错 + 备份原始文件（绝不静默丢数据）+ 重建空记忆 */
-  const readMemory = async (): Promise<Record<string, Record<string, { messages: ChatMemoryMessage[] }>>> => {
+  /**
+   * 读记忆文件：不存在 → 空；损坏 → 显式报错 + 备份原始文件（绝不静默丢数据）+ 重建空记忆。
+   *
+   * 「损坏」不只是 JSON 语法错误，还包括**结构不合法**（上游 f913c23）：
+   * 根是数组、桶不是对象、条目不是对象、messages 不是数组 —— 这些都是"合法 JSON 但形状不对"，
+   * 旧实现照单全收，随后 GET /chat 的 `messages.slice()` 直接抛 `slice is not a function`，
+   * 单次坏数据会把整条对话接口打挂。这里统一按损坏处理（备份 + 空记忆），
+   * 并把**形状不合法的部分就地摘掉**，不让它污染后续读写。
+   */
+  const readMemory = async (): Promise<MemoryStore> => {
     let raw: string;
     try {
       raw = await readFile(memoryPath, 'utf8');
     } catch {
       return {}; // 文件不存在 = 尚无记忆
     }
+    let parsed: unknown;
     try {
-      const parsed = JSON.parse(raw) as Record<string, unknown>;
-      if (!parsed || typeof parsed !== 'object') throw new Error('not an object');
-      return parsed as Record<string, Record<string, { messages: ChatMemoryMessage[] }>>;
+      parsed = JSON.parse(raw);
     } catch (e) {
       console.error(
         `dsh-pet: 记忆文件损坏已备份（对话将从头开始）：${memoryPath}（${e instanceof Error ? e.message : String(e)}）`,
       );
-      try {
-        await mkdir(userRoot, { recursive: true });
-        await writeFile(`${memoryPath}.bak-${Date.now()}`, raw, 'utf8');
-      } catch {
-        /* 备份失败仅告警，不阻断 */
-      }
+      await backupBrokenMemory(raw);
       return {};
+    }
+    // 根不是普通对象（数组/null/标量）→ 整份按损坏处理（备份原文，方便用户捞回）
+    if (!isPlainObject(parsed)) {
+      console.error(`dsh-pet: 记忆文件结构非法（根不是对象）已备份（对话将从头开始）：${memoryPath}`);
+      await backupBrokenMemory(raw);
+      return {};
+    }
+    // 局部坏形状（坏桶/坏条目/messages 非数组）→ 就地清理，数据本身还在就不整份备份
+    const { clean, repaired } = sanitizeMemoryStore(parsed);
+    if (repaired) {
+      console.error(`dsh-pet: 记忆文件局部结构非法，已按新会话处理坏分桶/坏条目：${memoryPath}`);
+    }
+    return clean;
+  };
+
+  /** 备份一份读不动的记忆原文（失败仅告警，不阻断调用方） */
+  const backupBrokenMemory = async (raw: string): Promise<void> => {
+    try {
+      await mkdir(userRoot, { recursive: true });
+      await writeFile(`${memoryPath}.bak-${Date.now()}`, raw, 'utf8');
+    } catch {
+      /* 备份失败仅告警，不阻断 */
     }
   };
 
@@ -1350,7 +1415,9 @@ export function apply(ctx: any): void {
           const cfg = readAllConfig(configPaths);
           const mem = await readMemory();
           const bucket = mem[findPetInstance(cfg, petId)?.entry ?? petId] ?? {};
-          const list = (bucket[petId]?.messages ?? []).slice();
+          // readMemory 已保证 messages 是数组，这里再守一道：接口绝不能因为一条坏数据 500
+          const rawList = bucket[petId]?.messages;
+          const list = (Array.isArray(rawList) ? rawList : []).slice();
           const rounds = memoryRounds(petId, cfg);
           // 与 chatWithPet 同一语义：rounds = 0 → 空历史（slice(-0) 会返回整个数组，见上）
           const messages = sliceMemoryRounds(list, rounds);

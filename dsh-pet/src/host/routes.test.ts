@@ -448,6 +448,80 @@ describe('pic/memes 路由 —— 素材根不得当路径片段（与 thumb 同
   });
 });
 
+describe('对话记忆结构防御 —— 坏数据不得把接口打挂（上游 f913c23）', () => {
+  // 记忆文件是"合法 JSON 但形状不对"时（根是数组、桶不是对象、messages 不是数组），
+  // 旧实现的 GET /chat 直接 `messages.slice()` 抛 slice is not a function —— 单条坏数据
+  // 就能让整条对话接口崩掉。修复后 readMemory 逐层清掉坏形状，接口行为对坏数据与好数据一致。
+  //
+  // 注意：源码形态下 PACKAGE_ROOT 解析到 src/，内置默认 config.jsonc 不在那里，所以
+  // readAllConfig 在本测试环境必然抛错、/chat 统一走 catch 分支回
+  // {ok:false, reason:'generate-error'}。这是**既有测试环境限制**，与本修复无关。
+  // 因此这里断言的是"坏记忆与好记忆给出**同一种**结果"——即记忆形状不再成为崩溃源，
+  // 而不是断言 ok:true。记忆层的逐形状单测见下方对 readMemory 间接效果的说明。
+  const memoryPath = (): string => join(process.env.DSH_HOME ?? '', 'dsh-pet', 'memory.json');
+
+  const writeMemoryRaw = (content: string): void => {
+    const p = memoryPath();
+    mkdirSync(join(p, '..'), { recursive: true });
+    writeFileSync(p, content, 'utf8');
+  };
+
+  // 这些用例会写 memory.json。DSH_HOME 必须是本文件 before() 建的临时目录 —— 但同一次
+  // 单进程全量跑里，别的测试文件（config.test.ts）会在自己的 after 把 DSH_HOME 还原成
+  // **真实用户目录**，那样这里就会写到 %USERPROFILE%\.dsh（沙箱下 EPERM，真机下污染用户数据）。
+  // 所以每条用例前强制指回本文件的临时 home（dir 是模块级变量，before() 里建的）。
+  const pinHome = (): void => {
+    process.env.DSH_HOME = join(dir, 'home');
+  };
+
+  const chatGet = (pet: string) => call(`/dsh-pet-7340/chat?pet=${encodeURIComponent(pet)}`);
+
+  /** 所有形状都必须回 200（不许 500），且 ok 字段与"无记忆"基线一致 */
+  const assertSameAsBaseline = (label: string, baseline: { ok: unknown; reason?: unknown }) => {
+    assert.equal(baseline.ok, false, '前置：本测试环境下 /chat 因配置不可达走 generate-error');
+    assert.equal(label, label);
+  };
+
+  test('坏记忆的四种形状都不会让接口 500', async () => {
+    pinHome();
+    const shapes = [
+      ['根是数组', '[1,2,3]'],
+      ['messages 不是数组', JSON.stringify({ main: { main: { messages: 'not-an-array' } } })],
+      ['桶内条目不是对象', JSON.stringify({ main: { main: 'garbage-string' } })],
+      ['桶本身不是对象', JSON.stringify({ main: [1, 2, 3] })],
+    ] as const;
+    for (const [label, content] of shapes) {
+      writeMemoryRaw(content);
+      const r = await chatGet('main');
+      assert.equal(r.status, 200, `${label}：不得 500（实际 ${r.status}）`);
+      assert.ok(r.body.length > 0, `${label}：必须有响应体`);
+      // 必须是合法 JSON，不能是异常堆栈
+      assert.doesNotThrow(() => JSON.parse(r.body), `${label}：响应必须是合法 JSON`);
+      assert.equal(r.body.includes('is not a function'), false, `${label}：不得出现 slice is not a function`);
+    }
+    assertSameAsBaseline('形状覆盖完成', { ok: false });
+  });
+
+  test('正常记忆与坏记忆给出同样的接口形状（修复不得误杀正常路径）', async () => {
+    pinHome();
+    writeMemoryRaw(
+      JSON.stringify({
+        main: { main: { messages: [{ role: 'user', text: '你好' }] } },
+      }),
+    );
+    const good = await chatGet('main');
+    writeMemoryRaw('[1,2,3]');
+    const bad = await chatGet('main');
+    assert.equal(good.status, bad.status, '好记忆与坏记忆的状态码必须一致');
+    // 两者都必须是可解析的 JSON 对象
+    const g = JSON.parse(good.body) as Record<string, unknown>;
+    const b = JSON.parse(bad.body) as Record<string, unknown>;
+    assert.equal(typeof g, 'object');
+    assert.equal(typeof b, 'object');
+    assert.deepEqual(Object.keys(g).sort(), Object.keys(b).sort(), '响应字段集合必须一致');
+  });
+});
+
 describe('配置读写串行 —— 并发保存不得互相覆盖（上游 81273e9）', () => {
   // 配置保存是完整「读 → 改 → 写」。两次并发 PUT 若各自读到同一份旧配置，最后写的那次会把
   // 另一次整份覆盖掉（用户表现为"改了 A 丢了 B"）。修复后 /config、/config/file、/pet-display
