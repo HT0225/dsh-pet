@@ -33,7 +33,6 @@ type Standalone = ReturnType<typeof createStandaloneContext>;
 const effectOf = (context: Standalone): ((fn: () => unknown, label?: string) => unknown) =>
   context.ctx.effect as (fn: () => unknown, label?: string) => unknown;
 const onOf = (context: Standalone): (() => unknown) => context.ctx.on as () => unknown;
-const commandsOf = (context: Standalone): { register(): unknown } => context.ctx.commands as { register(): unknown };
 const webServerOf = (context: Standalone): { port: number; register(spec: RegisteredRoute): unknown } =>
   context.ctx.webServer as { port: number; register(spec: RegisteredRoute): unknown };
 const agentOf = (context: Standalone): { currentSelection(): { provider: string; model: string } } =>
@@ -114,10 +113,16 @@ describe('createStandaloneContext —— 与 Cordis 对齐的语义', () => {
     assert.equal(webServer.port, 31234, '监听完成后插件必须读到真实端口');
   });
 
-  test('on() / commands.register() 必须返回可调用对象（插件把它们当释放函数用）', () => {
+  test('on() 必须返回可调用对象（插件把它当释放函数用）', () => {
     const context = createStandaloneContext({ port: 1, logger: silentLogger() });
     assert.equal(typeof onOf(context)(), 'function');
-    assert.equal(typeof commandsOf(context).register(), 'function');
+  });
+
+  test('精简后的伪 ctx 不再提供 commands / connection（与宿主 inject 契约一致）', () => {
+    const context = createStandaloneContext({ port: 1, logger: silentLogger() });
+    const ctx = context.ctx as Record<string, unknown>;
+    assert.equal(ctx.commands, undefined, '斜杠命令已删：不得再出现 commands 服务');
+    assert.equal(ctx.connection, undefined, '「打开网站」直接用 origin：不得再出现 connection 服务');
   });
 });
 

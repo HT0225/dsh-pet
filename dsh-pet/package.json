@@ -28,8 +28,6 @@
     "main: lib/index.js —— 宿主半侧入口（Cordis 插件：name/inject/apply）",
     "icon —— 插件图标（DSH 插件管理页显示）：相对 package.json 的图片路径，只认 svg/png/jpg/jpeg/webp，≤256 KiB，realpath 后必须留在包目录内；读取方是 dsh-app-boot 的 iconOf，会内联成 base64 data URL 塞进 meta.icon",
     "exports['./client'] —— 浏览器半侧入口，DSH 模块系统按它提供 /plugins/dsh-pet/client.js",
-    "dsh.bundle.patch —— 声明本包是 bundle，patch 文件是 cordis.patch.yml（安装后自动进层栈）",
-    "dsh.client —— 声明浏览器半侧的注入依赖和平台（web）",
     "dsh.compatibility.dshReleases —— 对官方 DSH 完整版本逐项声明 compatible/incompatible/unknown；只写宽泛范围不算证据，商城最新三版至少需要一个 compatible",
     "files —— npm publish 只发这些目录/文件（assets/webm 播放资源（VP9-alpha，浏览器 Chrome/Edge/Firefox 与桌面模式共用）；Safari/HEVC 兼容由仓库流水线支持、fork 定制，不随包发布；assets/preview 的 GIF 仅 README 展示、不入包）",
     "scripts.encode:webm —— 转码管线（step03 母版 → assets/webm 640×360 VP9-alpha）",
@@ -55,7 +53,6 @@
       "default": "./lib/client.js"
     },
     "./src/*": "./src/*",
-    "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json"
   },
   "files": [
@@ -68,8 +65,7 @@
     "assets/memes",
     "assets/config.jsonc",
     "assets/logo.png",
-    "scripts/ensure-electron.mjs",
-    "cordis.patch.yml"
+    "scripts/ensure-electron.mjs"
   ],
   "scripts": {
     "bundle": "tsdown",
@@ -97,24 +93,6 @@
   "dependencies": {
     "@electron-internal/extract-zip": "^1.0.5",
     "@electron/get": "^5.1.0"
-  },
-  "dsh": {
-    "bundle": {
-      "patch": "./cordis.patch.yml"
-    },
-    "compatibility": {
-      "dshReleases": {
-        "0.1.7-rc.2": "incompatible",
-        "0.2.0-rc.1": "compatible",
-        "0.2.0-rc.2": "compatible"
-      }
-    },
-    "client": {
-      "inject": [
-        "@deepseek-ai/dsh-client-connection"
-      ],
-      "platform": "web"
-    }
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.4",

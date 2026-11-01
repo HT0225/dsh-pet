@@ -142,13 +142,8 @@ export function createStandaloneContext(options: StandaloneContextOptions): Stan
     },
     logger,
     webServer,
-    /**
-     * 独立模式没有 DSH 的浏览器会话闸门（`./server` 只按前缀匹配路由，裸地址本来就可达），
-     * 所以没有令牌可加，原样返回 baseUrl —— 与 DSH 侧 `ctx.connection.authenticatedUrl(baseUrl)`
-     * （附加本进程启动令牌，供桌面 Helper 的「打开网站」用）语义对应，只是这一步在独立模式下恒等。
-     */
-    connection: { authenticatedUrl: (baseUrl: string): string => baseUrl },
-    commands: { register: (): (() => void) => () => {} },
+    // 精简后宿主不再注入 commands（斜杠命令已删）与 connection（「打开网站」直接用本机 origin），
+    // 这里也不再提供对应 shim —— 宿主 inject 与伪 ctx 的契约保持一致。
     agentDefaultModel: {
       // 指向 DeepSeek 官方 flash：余额 provider 注册表用 'deepseek-official' 匹配到
       // deepseekOfficial（查 https://api.deepseek.com/user/balance）；碎碎念/对话的

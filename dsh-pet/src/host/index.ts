@@ -96,10 +96,16 @@ import {
   resolveElectronPath,
 } from './helper-process';
 
-/** 插件行 id（与 cordis.patch.yml 一致） */
+/** 插件行 id（独立模式下作为伪 ctx 的模块名；不再有 cordis.patch.yml 与之对应） */
 export const name = 'pet';
-/** 需要注入的服务：webServer（路由）+ agentDefaultModel（当前服务商）+ credentials（凭证）+ llm（对话模型调用）+ commands（/balance 斜杠命令）+ connection（桌面 Helper「打开网站」用的已鉴权站点 URL） */
-export const inject = ['webServer', 'agentDefaultModel', 'credentials', 'llm', 'commands', 'connection'];
+/**
+ * 需要注入的服务：webServer（路由）+ agentDefaultModel（当前服务商）+ credentials（凭证）+
+ * llm（碎碎念/对话的模型调用）。
+ *
+ * 精简后不再依赖 DSH 的 **commands**（斜杠命令已删）与 **connection**（「打开网站」直接用
+ * 本机 origin）。独立模式（src/standalone）提供同名 shim，两边契约一致。
+ */
+export const inject = ['webServer', 'agentDefaultModel', 'credentials', 'llm'];
 
 /** 本包目录：宿主构建产物位于 lib/，其上一级即包根。 */
 const PACKAGE_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
@@ -399,8 +405,6 @@ export function apply(ctx: any): void {
   // 轮询统一状态（S）：前端 1s 轮询的**唯一**数据源（余额 / 宠物说话）。
   // 所有写入走 state.writeSection / writePet（由它统一更新 counter），见 ./state 的说明。
   const state = new PollStateStore();
-  // 命令「当前桌宠」（/pet 选择、/chat 使用）：全局单值不分会话；进程内内存，重启回默认第一只
-  let activePetId = '';
   // 碎碎念周期调度的「上次生成时刻」（按宠物）：调度拍据此判断到没到点。
   // 改造前这份节流靠 whisperCache（缓存 + ts 比较），现在"该不该生成"由调度侧决定、
   // "生成结果"直接写 S——多端共享同一句由 S 天然保证，不再需要第二份缓存。
@@ -638,22 +642,21 @@ export function apply(ctx: any): void {
     }
   };
 
-  /** 当前交互桌宠 id：/pet 已选且仍存在 → 该宠物；未选/已失效 → 有效宠物列表第一只（进程内，重启回默认） */
+  /**
+   * 当前交互桌宠 id：有效宠物列表的第一只（配置顺序）。
+   *
+   * 精简前这里还会记住 `/pet` 命令选中的目标；斜杠命令已随 DSH 集成一起删除，
+   * 「当前桌宠」不再有可选状态 —— `/broadcast`、`/anim` 不传 pet 时一律落到第一只，
+   * 要指定具体宠物就显式传 `?pet=<id>`（接口本来就支持）。
+   * 读不到配置（安装损坏）时返回空串，调用方按"没有可交互桌宠"处理。
+   */
   const resolveActivePetId = (): string => {
     try {
       const eff = effectivePetList();
-      if (eff.length === 0) return '';
-      if (activePetId && eff.some((p) => String(p.id) === activePetId)) return activePetId;
-      return String(eff[0].id);
+      return eff.length === 0 ? '' : String(eff[0].id);
     } catch {
-      return activePetId;
+      return '';
     }
-  };
-
-  /** 宠物的显示名（name，缺失回落 id）——命令文案用 */
-  const petDisplayName = (pet: Record<string, unknown>): string => {
-    const n = String(pet.name ?? '').trim();
-    return n || String(pet.id ?? '');
   };
 
   let hasDesktopPet = false;
@@ -702,11 +705,9 @@ export function apply(ctx: any): void {
       return;
     }
     const origin = `http://127.0.0.1:${port}`;
-    // 右键「打开网站」交出去的是裸 origin：DSH 只在 `GET /` 接受本进程的启动令牌，换发绑定 authority 的
-    // 签名 Cookie，其余请求一律 401 —— 默认浏览器没有该 authority 的 Cookie 时必然打不开（#87）。
-    // 令牌等价登录态：只经子进程环境变量递到 helper 内存，不落盘、不进日志；authority 必须保持
-    // 127.0.0.1（与 localhost 算两套 Cookie），故这里传 origin 而不是另拼地址。
-    const siteUrl = ctx.connection.authenticatedUrl(origin);
+    // 右键「打开网站」交出去的就是宿主自己的 origin —— 本插件不再依赖 DSH 的 connection 服务
+    // （那是给 DSH 的令牌/Cookie 换发用的；独立模式与精简后的形态都直接用明文 origin）。
+    const siteUrl = origin;
     // 桌面渲染端也从同一份 handlePetRoute 拿成品配置（每只宠物一个局部小窗口；经管道，不走 HTTP——
     // DSH Desktop 2.0.3+ 会拦插件自拉进程的裸 HTTP 请求，浏览器访问闸门只放行带令牌的请求）
     const configUrl = `${origin}${ROUTE_PREFIX}/config`;
@@ -1515,22 +1516,6 @@ export function apply(ctx: any): void {
     'dsh-pet: /dsh-pet-7340 asset route',
   );
 
-  // /balance 斜杠命令：触发一次余额刷新（写 S → 前端 1s 轮询看到后弹气泡）。
-  // fire-and-forget：回执不等外部 API（查询可能要几秒），立刻回；结果一律从 S 看
-  // （成功播档位动画 + 余额气泡；服务商不支持 / 缺凭证 / 抓取失败则弹文字说明气泡，绝不静默）。
-  ctx.effect(
-    () =>
-      ctx.commands.register({
-        name: 'balance',
-        description: '手动触发桌宠余额显示（立即弹出余额气泡）',
-        handler: () => {
-          void refreshBalance(true); // manual：命令是用户主动敲的
-          return { kind: 'success', text: '已触发桌宠余额显示' };
-        },
-      }),
-    'dsh-pet: /balance command',
-  );
-
   // 余额周期刷新：host 侧唯一定时器（前端不再有任何余额定时器）。
   // 周期**每次重新读配置** eventsRefreshSec.balance → 改了配置下一拍自然跟上。
   // 没有任何启用余额的宠物时跳过查询：尊重配置，不白花外部 API 调用。
@@ -1602,92 +1587,6 @@ export function apply(ctx: any): void {
       if (timer !== null) clearTimeout(timer);
     };
   }, 'dsh-pet: whisper poll');
-
-  // /pet 斜杠命令：选择「当前桌宠」（/chat 对话的目标）。浏览器端另有 commandUi 装饰的选择框
-  // （裸输 /pet 回车或菜单点选时弹出，选中后提交 /pet <id> 走同一 handler）；手输参数认 id 或名字
-  // （name 可重复：唯一命中才认，重名报错列出候选 id）。
-  ctx.effect(
-    () =>
-      ctx.commands.register({
-        name: 'pet',
-        description: '选择桌宠（/chat 对话的目标；支持选择框或手输 id/名字）',
-        input: { hint: '[宠物 id 或名字]（留空查看当前）' },
-        handler: ({ rawInput }: { rawInput: string }) => {
-          const arg = rawInput.trim();
-          let eff: Record<string, unknown>[];
-          try {
-            eff = effectivePetList();
-          } catch {
-            eff = [];
-          }
-          if (!arg) {
-            const cur = resolveActivePetId();
-            const found = eff.find((p) => String(p.id) === cur);
-            return {
-              kind: 'success',
-              text: '当前桌宠：' + (found ? petDisplayName(found) : cur || '（无可交互桌宠）'),
-            };
-          }
-          const byId = eff.find((p) => String(p.id) === arg);
-          if (byId) {
-            activePetId = String(byId.id);
-            return { kind: 'success', text: '已选择桌宠：' + petDisplayName(byId) };
-          }
-          const byName = eff.filter((p) => petDisplayName(p) === arg);
-          if (byName.length === 1) {
-            activePetId = String(byName[0].id);
-            return { kind: 'success', text: '已选择桌宠：' + petDisplayName(byName[0]) };
-          }
-          if (byName.length > 1) {
-            return {
-              kind: 'error',
-              text:
-                '「' +
-                arg +
-                '」有 ' +
-                byName.length +
-                ' 只桌宠（id：' +
-                byName.map((p) => String(p.id)).join('、') +
-                '），请用 id 指定',
-            };
-          }
-          return { kind: 'error', text: '找不到桌宠「' + arg + '」（id 或名字都行；/pet 回车可打开选择框）' };
-        },
-      }),
-    'dsh-pet: /pet command',
-  );
-
-  // /chat 斜杠命令：与当前桌宠对话。无参数 = 碎碎念一句（手动语义：不受 whisperEnabled 门控，
-  // 那个字段只关自动周期）；有参数 = 正常对话（走 chatWithPet 同一条路径：记忆 + 人设 + 写盘）。
-  // 两个分支都是 **fire-and-forget**：回执不等模型（生成要几秒），文本一律写进 S 的
-  // pets.<id>.say，前端 1s 轮询 /state 后弹气泡——与 /balance 命令同一套语义（回执不带数据）。
-  ctx.effect(
-    () =>
-      ctx.commands.register({
-        name: 'chat',
-        description: '与桌宠对话：留空 = 碎碎念一句；输入消息 = 正常对话',
-        input: { hint: '[消息]（留空 = 碎碎念）' },
-        handler: ({ rawInput }: { rawInput: string }) => {
-          const petId = resolveActivePetId();
-          if (!petId) return { kind: 'error', text: '没有可交互的桌宠' };
-          const text = rawInput.trim();
-          if (!text) {
-            void publishWhisper(petId).catch((e: unknown) =>
-              console.warn('[dsh-pet] 碎碎念异常：' + (e instanceof Error ? e.message : String(e))),
-            );
-            return { kind: 'success', text: '已让桌宠碎碎念一句' };
-          }
-          if (text.length > 2000) return { kind: 'error', text: '消息过长（限 2000 字）' };
-          void chatWithPet(petId, text).then((r) => {
-            if (!r.ok) {
-              console.warn('[dsh-pet] 对话失败 reason=' + r.reason + (r.message ? ' ' + r.message : ''));
-            }
-          });
-          return { kind: 'success', text: '已发送，桌宠马上回应' };
-        },
-      }),
-    'dsh-pet: /chat command',
-  );
 
   // 随插件生命周期清理：桌面 Helper 回收（异步下载完成后不再拉起）
   ctx.effect(() => () => {
