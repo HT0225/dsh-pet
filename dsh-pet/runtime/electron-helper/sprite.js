@@ -652,7 +652,7 @@ class PetSprite {
     const pm = this.pendingMove;
     if (!pm || this.moveRef !== null) return;
     this.pendingMove = null;
-    const { startRatio, startYRatio, targetRatio, dir, totalRatio, leadSec, tailSec } = pm;
+    const { startRatio, startYRatio, targetRatio, leadSec, tailSec } = pm;
     // targetYRatio：planMove 新增字段（纯水平计划时 = startYRatio，插值恒定 = 旧行为逐位不变）
     const targetYRatio = pm.targetYRatio ?? startYRatio;
     const totalYRatio = targetYRatio - startYRatio;
@@ -674,7 +674,9 @@ class PetSprite {
         ratioY = targetYRatio;
       } else {
         const p = (t - leadSec) / travelWindow;
-        ratioX = startRatio + dir * totalRatio * p;
+        // 按规划落点插值而不是 dir × 距离：minDist/maxDist 为负时符号必须保留，
+        // 否则规划往左、驱动往右，走完再跳回原本的方向（上游 86181ce）。
+        ratioX = startRatio + (targetRatio - startRatio) * p;
         ratioY = startYRatio + totalYRatio * p;
       }
       // 移动的是窗口（宠物包围盒跟随），sprite 在本窗口内不动

@@ -835,7 +835,7 @@ export function makePetUI(rt: {
       const pm = pendingMoveRef.current;
       if (!pm || moveRef.current !== null) return;
       pendingMoveRef.current = null;
-      const { startRatio, startYRatio, targetRatio, dir, totalRatio, leadSec, tailSec } = pm;
+      const { startRatio, startYRatio, targetRatio, leadSec, tailSec } = pm;
       const duration = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 10.09;
       const travelWindow = Math.max(0.1, duration - leadSec - tailSec);
       const token = ++moveTokenRef.current;
@@ -849,7 +849,10 @@ export function makePetUI(rt: {
           let ratioX;
           if (t <= leadSec) ratioX = startRatio;
           else if (t >= duration - tailSec) ratioX = targetRatio;
-          else ratioX = startRatio + dir * totalRatio * ((t - leadSec) / travelWindow);
+          else
+            // 按规划落点插值而不是 dir × 距离：minDist/maxDist 配成负数时符号必须保留，
+            // 否则规划往左、驱动往右，走完再按落点写回 —— 表现为走完瞬移到另一侧（上游 86181ce）。
+            ratioX = startRatio + (targetRatio - startRatio) * ((t - leadSec) / travelWindow);
           const px = ratioX * W;
           const py = startYRatio * H;
           rootEl.style.left = px - halfW + 'px';

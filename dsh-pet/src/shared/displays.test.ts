@@ -417,6 +417,54 @@ describe('planMove —— Y 方向偏移（自由散步 XY 随机走）', () => 
   });
 });
 
+describe('planMove —— 负距离走位（上游 86181ce 回归）', () => {
+  // minDist/maxDist 配成负数时，planMove 已按负距离算出目标方向；驱动端若用
+  // `dir × |distance|` 重置方向，规划往左、驱动往右，走完再按落点写回 —— 表现为走完
+  // 瞬移到另一侧。修复后驱动端一律按 (targetRatio - startRatio) 插值，符号不丢。
+  // 这里钉住 planMove 侧的契约：负距离必须让 targetRatio 落在 dir 的反侧。
+  const base = {
+    cx: 960,
+    cy: 540,
+    W: 1920,
+    H: 1080,
+    margin: 24,
+    halfW: SIZE / 2,
+    halfH: SIZE * 9 / 16 / 2,
+    sideAllow: SIDE_ALLOW,
+  };
+
+  test('dir=1 且距离为负 → 实际往左走（targetRatio < startRatio）', () => {
+    const plan = planMove({ ...base, dir: 1, minDist: -300, maxDist: -300 });
+    assert.ok(plan, '负距离计划应可达');
+    assert.ok(
+      plan!.targetRatio < plan!.startRatio,
+      `负距离必须反向：target=${plan!.targetRatio} 应小于 start=${plan!.startRatio}`,
+    );
+    // 位移量 = 300 / W（绝对值不受符号影响）
+    assert.ok(Math.abs(plan!.totalRatio - 300 / base.W) < 1e-9, 'totalRatio 仍是位移量绝对值');
+  });
+
+  test('dir=-1 且距离为负 → 实际往右走（targetRatio > startRatio）', () => {
+    const plan = planMove({ ...base, dir: -1, minDist: -300, maxDist: -300 });
+    assert.ok(plan);
+    assert.ok(
+      plan!.targetRatio > plan!.startRatio,
+      `负距离必须反向：target=${plan!.targetRatio} 应大于 start=${plan!.startRatio}`,
+    );
+  });
+
+  test('驱动端插值公式：按 targetRatio 端点插值，符号与规划一致', () => {
+    // 复刻两端 startMoveDrive 的修复后公式：start + (target - start) × p
+    const plan = planMove({ ...base, dir: 1, minDist: -300, maxDist: -300 })!;
+    const at = (p: number) => plan.startRatio + (plan.targetRatio - plan.startRatio) * p;
+    assert.equal(at(0), plan.startRatio, 'p=0 停在起点');
+    assert.equal(at(1), plan.targetRatio, 'p=1 正好到达规划落点');
+    // 中途始终朝规划方向单调推进（不会先右后左）
+    assert.ok(at(0.5) < at(0), '负距离时中途应继续往左');
+    assert.ok(at(0.5) > at(1), '且尚未越过终点');
+  });
+});
+
 describe('throwStepRegion —— confineToScreen：锁定屏后屏缝也当墙', () => {
   // 起点取「屏缘内 1px + 朝缝初速」：一步就会越界，最能看清放行 / 反弹的分叉
   const overMainEdge = { x: SPACE.bounds[0].maxX - 1, y: 300, vx: 900, vy: 0 };
