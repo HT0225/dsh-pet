@@ -159,31 +159,102 @@ function resolveExisting(root: string, rel: string): string | undefined {
 }
 
 /**
- * 流式返回一个文件（带 Content-Type / 长度 / 缓存头）。
+ * 解析单段 Range 头（与上游 dsh-pet runtime/electron-helper/range.js 同语义）。
+ *
+ * 只接受 `bytes=<start>-<end>`、`bytes=<start>-`、`bytes=-<suffix>` 三种单段形式；
+ * 多段、单位不符、语法非法返回 null（回整份 200），起点越界或 start > end 返回
+ * 'unsatisfiable'（回 416）。totalBytes 非正数时一律忽略 Range。
+ */
+export function parseRange(
+  header: string | undefined,
+  totalBytes: number,
+): { start: number; end: number } | 'unsatisfiable' | null {
+  if (!header || totalBytes <= 0) return null;
+  const match = /^bytes=(\d*)-(\d*)$/.exec(String(header).trim());
+  if (!match) return null;
+  const startText = match[1];
+  const endText = match[2];
+  if (startText === '' && endText === '') return null;
+
+  if (startText === '') {
+    // 后缀形式：bytes=-N，取末尾 N 字节
+    const suffixLength = Number(endText);
+    if (!Number.isFinite(suffixLength) || suffixLength <= 0) return null;
+    return { start: Math.max(0, totalBytes - suffixLength), end: totalBytes - 1 };
+  }
+
+  const start = Number(startText);
+  const end = endText === '' ? totalBytes - 1 : Number(endText);
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return null;
+  if (start > end || start >= totalBytes) return 'unsatisfiable';
+  return { start, end: Math.min(end, totalBytes - 1) };
+}
+
+/**
+ * 流式返回一个文件（带 Content-Type / 长度 / 缓存头），支持单段 Range。
  *
  * Content-Length 必须取自**正在读的那个 fd**（open 事件里 fstat），不能先 stat 再另开流：用户往
  * $DSH_HOME/dsh-pet/main-animation/webm/ 复制或同名覆盖素材时，stat 与真正开始读之间文件会被截断/
  * 改写，一旦实际字节数少于声明的长度，这个响应就**永远不结束、也不报错**（浏览器表现为 stalled、
  * 视频 loadeddata 永不触发且无 error）——正是 issue #62 现场"数据断供"的一种成因。同一个 fd 的
  * fstat 拿到的大小与随后读出的字节天然一致。
+ *
+ * 为什么要 Range（上游 4864269）：视频会在播放中途按 `Range: bytes=N-` 补数据。服务端若忽略
+ * Range 回整份 200，播放器会把整份当"后半段"拼接，解到错位处提前触发 ended —— 表现为动作被
+ * 截断、播到一半就跳回待机。分三态处理：命中区间回 206 + 切片 + Content-Range；起点越界回 416；
+ * 多段/非法/无 Range 仍回整份 200（保持原行为）。
  */
-function sendFile(res: ServerResponse, file: string, contentType: string): void {
+function sendFile(res: ServerResponse, file: string, contentType: string, rangeHeader?: string): void {
   const stream = createReadStream(file);
   stream.once('open', (fd) => {
     if (res.destroyed || res.writableEnded) {
       stream.destroy(); // 客户端在开流前就放弃了
       return;
     }
+    let total: number;
     try {
-      res.writeHead(200, {
-        'content-type': contentType,
-        'content-length': fstatSync(fd).size,
-        'cache-control': 'public, max-age=3600',
-      });
+      total = fstatSync(fd).size;
     } catch {
       // 极端情况下 fstat 拿不到：不发长度头，交给 Node 用 chunked 收尾（长度天然一致，只是没声明）
       res.writeHead(200, { 'content-type': contentType, 'cache-control': 'public, max-age=3600' });
+      stream.pipe(res);
+      return;
     }
+    const range = parseRange(rangeHeader, total);
+    if (range === 'unsatisfiable') {
+      // 起点越界：RFC 9110 要求 416 + Content-Range: bytes */<total>
+      stream.destroy();
+      res.writeHead(416, {
+        'content-range': `bytes */${total}`,
+        'content-length': 0,
+        'accept-ranges': 'bytes',
+      });
+      res.end();
+      return;
+    }
+    if (range) {
+      // 命中区间：只读这一段，回 206
+      const { start, end } = range;
+      res.writeHead(206, {
+        'content-type': contentType,
+        'content-length': end - start + 1,
+        'content-range': `bytes ${start}-${end}/${total}`,
+        'accept-ranges': 'bytes',
+        'cache-control': 'public, max-age=3600',
+      });
+      const ranged = createReadStream(file, { start, end });
+      ranged.on('error', () => res.destroy());
+      res.on('close', () => ranged.destroy());
+      stream.destroy(); // 原来的整份流不再需要
+      ranged.pipe(res);
+      return;
+    }
+    res.writeHead(200, {
+      'content-type': contentType,
+      'content-length': total,
+      'accept-ranges': 'bytes',
+      'cache-control': 'public, max-age=3600',
+    });
     stream.pipe(res);
   });
   // 读失败（文件被删/权限/被占用）：直接断连，让客户端立刻看到失败，而不是无限等待
@@ -1389,7 +1460,11 @@ export function apply(ctx: any): void {
             const result = await handlePetRoute(req.url ?? '/', req.method ?? 'GET', body);
             if (result.kind === 'json') sendJson(res, result.status, result.obj, result.headers);
             else if (result.kind === 'text') sendText(res, result.status, result.body);
-            else sendFile(res, result.file, result.contentType); // 非 async：流在 open 后自己 pipe，错误内部收口
+            else
+              // range 头原样透传：视频播放中途会按 Range 补数据，忽略它会让播放器拼错位、提前 ended。
+              // 用可选链读取：宿主一定给 headers，但路由测试桩只提供 method/url/on，缺 headers 时
+              // 不得抛错（否则整条素材路由 500）。
+              sendFile(res, result.file, result.contentType, req.headers?.range);
           } catch (e) {
             sendJson(res, 500, { error: e instanceof Error ? e.message : String(e) });
           }
