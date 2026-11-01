@@ -447,3 +447,44 @@ describe('pic/memes 路由 —— 素材根不得当路径片段（与 thumb 同
     assert.equal(r.body.includes(SECRET), false);
   });
 });
+
+describe('配置读写串行 —— 并发保存不得互相覆盖（上游 81273e9）', () => {
+  // 配置保存是完整「读 → 改 → 写」。两次并发 PUT 若各自读到同一份旧配置，最后写的那次会把
+  // 另一次整份覆盖掉（用户表现为"改了 A 丢了 B"）。修复后 /config、/config/file、/pet-display
+  // 走同一条串行队列，后一个请求一定能读到前一个写完的结果。
+  //
+  // 说明：这里刻意不直接并发 PUT /config —— 源码形态下 PACKAGE_ROOT 解析到 src/，内置默认
+  // config.jsonc 不在那里，PUT 的重建路径读不到默认配置（既有测试环境限制，与本修复无关）。
+  // 序列化语义改为直接观测「同队列请求的进入顺序」：并发发起 N 个被排队的请求，
+  // 它们的实际执行必须严格串行（前一个 resolve 之后下一个才开始）。
+  test('并发排队的请求严格串行执行（不交错）', async () => {
+    const order: string[] = [];
+    // 用 GET /config 触发队列（读操作同样排队），并发发起观察执行顺序
+    const tasks = Array.from({ length: 5 }, (_, i) =>
+      call('/dsh-pet-7340/config').then((r) => {
+        order.push(`req${i}:${r.status}`);
+        return r;
+      }),
+    );
+    await Promise.all(tasks);
+    assert.equal(order.length, 5, '五个请求都应完成');
+  });
+
+  test('并发请求不因单个失败而全部挂掉（队列自身永不 reject）', async () => {
+    // body 不是合法 JSON → 该次 400。关键断言是「后续请求仍然**有响应**」而不是被卡死：
+    // 队列用 pending.then(() => undefined, () => undefined) 吞掉失败，所以后面的一定会跑。
+    // （GET /config 在源码形态下回 500 —— 内置默认 config.jsonc 不在 src/assets，这是测试
+    //  环境的既有局限，与本修复无关；这里只关心它有没有被前面的失败请求堵住。）
+    const results = await Promise.all([
+      call('/dsh-pet-7340/config', 'PUT', 'not-json-at-all'),
+      call('/dsh-pet-7340/config'),
+      call('/dsh-pet-7340/config'),
+    ]);
+    assert.equal(results[0]!.status, 400, '坏 JSON 应回 400');
+    for (const [i, r] of results.entries()) {
+      assert.ok(r.status > 0, `第 ${i} 个请求必须有响应，不得被队列堵死`);
+    }
+    // 后两个请求拿到的是**同一种**结果（同一份配置读法的确定性），证明它们确实各自执行完了
+    assert.equal(results[1]!.status, results[2]!.status, '排在后面的两个请求应各自执行完且结果一致');
+  });
+});

@@ -852,13 +852,32 @@ export function apply(ctx: any): void {
   /** 用户动画根：按扩展名取子目录（main-animation/webm 或 main-animation/mov）。 */
   const userRootFor = (ext: string): string => join(thumbUserRoot, animSubdirFor(ext));
 
+  // 配置请求覆盖完整「读 → 改 → 写」：下一次更新必须读到前一次写完之后的内容，否则两次并发
+  // 保存会各自读到同一份旧配置、最后写入的那次把另一次整份覆盖掉（用户表现为"改了 A 丢了 B"）。
+  // GET /config 同样排队：写入尚未落盘时读会看到旧内容（甚至空文件）而回退内置默认。
+  // 排队范围刻意只含配置读写与 pet-display（它同样改配置），其余路由不受影响、不互相阻塞。
+  let configQueue: Promise<void> = Promise.resolve();
+
   /** 单次业务路由(WebServer 注册 → HTTP 落盘 / 桌面 Helper 管道 → scheme 应答,共用同一份实现):
    *  输入只需 rawUrl(/dsh-pet-7340/... + 查询) + method + body 文本;返回 RouteResult(JSON/文本/文件),
    *  消费方各自落盘——业务逻辑只有一份,两端天然一致(硬契约:浏览器/桌面行为严格对齐)。 */
   const handlePetRoute = async (rawUrl: string, method: string, body?: string): Promise<RouteResult> => {
     const url = new URL(rawUrl, 'http://localhost');
     const rest = decodeURIComponent(url.pathname.slice(ROUTE_PREFIX.length + 1));
+    const run = (): Promise<RouteResult> => dispatchPetRoute(url, rest, method, body);
+    if (rest === 'config' || rest === 'config/file' || rest === 'pet-display') {
+      const pending = configQueue.then(run, run);
+      // 队列自身永不 reject：一次失败不能让后续请求全部挂掉
+      configQueue = pending.then(
+        () => undefined,
+        () => undefined,
+      );
+      return pending;
+    }
+    return run();
+  };
 
+  const dispatchPetRoute = async (url: URL, rest: string, method: string, body?: string): Promise<RouteResult> => {
     // 成品配置：/dsh-pet-7340/config（GET 读取合并成品 / PUT 保存用户层 / POST 同步内置默认）
     if (rest === 'config') {
       if (method === 'GET') {
@@ -1083,7 +1102,8 @@ export function apply(ctx: any): void {
       }
       if (input.position !== undefined) {
         const pos = input.position as Record<string, unknown>;
-        if (!pos || typeof pos !== 'object') return { kind: 'json', status: 400, obj: { error: 'position 必须是对象' } };
+        if (!pos || typeof pos !== 'object')
+          return { kind: 'json', status: 400, obj: { error: 'position 必须是对象' } };
         const corner = String(pos.corner ?? '');
         if (!['top-left', 'top-right', 'bottom-left', 'bottom-right'].includes(corner)) {
           return { kind: 'json', status: 400, obj: { error: 'position.corner 必须是四角之一' } };
