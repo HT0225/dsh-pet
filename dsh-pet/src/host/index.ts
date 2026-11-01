@@ -409,6 +409,8 @@ export function apply(ctx: any): void {
   // 改造前这份节流靠 whisperCache（缓存 + ts 比较），现在"该不该生成"由调度侧决定、
   // "生成结果"直接写 S——多端共享同一句由 S 天然保证，不再需要第二份缓存。
   const lastWhisperAt = new Map<string, number>();
+  /** 已告警过「该条目没有碎碎念动画」的条目（每条目只 warning 一次，避免每 5 分钟刷屏） */
+  const whisperSkipWarned = new Set<string>();
 
   // 对话记忆文件（唯一读写方 = 本进程；浏览器/桌面两端都只是客户端 → 同一实例天然共享同一份记忆）。
   // 结构双层：{ <种类桶 assetRoot ?? petId>: { <实例 id>: { messages: ChatMemoryMessage[] } } }
@@ -523,6 +525,22 @@ export function apply(ctx: any): void {
     const found = foundInput ?? findPetInstance(cfg, petId);
     const conf = found ? found.conf : (cfg.main ?? {});
     const entry = found ? found.entry : 'main';
+    // 前置门：该条目必须**真的有碎碎念说话动画**（animations.events.whisper 非空）。
+    //
+    // 为什么必须挡：碎碎念的展示是「说话动画 + 气泡」两件套。角色素材包里除 main 与
+    // ojousama，其余角色都没有 whisper 动画池 —— 一旦有人在设置页把它们的「碎碎念」打开，
+    // 生成出来的话会写进 S、气泡弹出来，但动画无处可播（前端只能 console.error 后什么也不做），
+    // 表现为「只有气泡没有动作」。碎碎念是 main 的专属能力，这里显式挡住不生成。
+    const whisperPool = (conf.animations as { events?: { whisper?: unknown } } | undefined)?.events?.whisper;
+    if (!Array.isArray(whisperPool) || whisperPool.length === 0) {
+      if (!whisperSkipWarned.has(entry)) {
+        whisperSkipWarned.add(entry);
+        console.warn(
+          '[dsh-pet] 条目「' + entry + '」没有碎碎念说话动画（animations.events.whisper 为空），已跳过碎碎念生成',
+        );
+      }
+      return false;
+    }
     const system = petSystemPrompt(petId, cfg);
     // 配图：全局开关关闭 / 池为空 / 池内图片全缺失 → 纯文本（不报错，退化为原行为）
     const meme = conf.whisperImageEnabled === true ? pickMeme(readMemePool(conf.memes, memeDirsFor(entry))) : undefined;

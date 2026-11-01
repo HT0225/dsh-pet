@@ -1330,3 +1330,79 @@ describe('角色项目的人设文件 —— characters/<名>/人设.json', () =
     }
   });
 });
+
+describe('saveUserConfig —— 部分字段保存不得打回默认（合并 per-pet 旧值）', () => {
+  // 真实事故：一次只提交 size/position 的 PUT /config，把 main 调好的右键菜单
+  // （只有「动作」可见、whisper 改名「喵一句」、暖色 scale 外观）整份重置成内置默认。
+  // 根因：pets 是白名单重建，没传的可选字段写成了 undefined → JSON 序列化后键消失
+  // → 读取侧回落默认。下面把「没传就沿用磁盘旧值」这条语义钉死。
+  const EXISTING = {
+    pets: [
+      {
+        id: 'main',
+        name: 'deepseek',
+        size: 462,
+        balanceEnabled: true,
+        whisperEnabled: true,
+        display: 'both',
+        mode: 'wander',
+        menuItems: [
+          { id: 'whisper', label: '喵一句', visible: false },
+          { id: 'animations', label: '动作', visible: true },
+        ],
+        menuStyle: { anim: 'scale', fontSize: 13, radius: 16, bg: '#fff7e6', fg: '#2b2b2b', hoverBg: '#2b63ff' },
+        position: { corner: 'bottom-left', marginX: 24, marginY: 60 },
+      },
+    ],
+  };
+  /** 最小合法请求体：只给必填字段（模拟「设置页只改大小」的保存） */
+  const MINIMAL = {
+    pets: [
+      {
+        id: 'main',
+        name: 'deepseek',
+        size: 500,
+        balanceEnabled: true,
+        display: 'both',
+        position: { corner: 'bottom-left', marginX: 24, marginY: 60 },
+      },
+    ],
+  };
+
+  test('没传 menuItems / menuStyle → 沿用磁盘旧值，不回退默认', () => {
+    const out = saveOnce(MINIMAL, EXISTING) as { pets: Record<string, unknown>[] };
+    const pet = out.pets[0];
+    assert.deepEqual(pet.menuItems, EXISTING.pets[0].menuItems, '菜单项必须保留（不能打回 8 项全开）');
+    assert.deepEqual(pet.menuStyle, EXISTING.pets[0].menuStyle, '菜单外观必须保留（不能打回白底圆角 8）');
+    assert.equal(pet.size, 500, '传了的字段当然要生效');
+  });
+
+  test('没传 whisperEnabled / mode → 沿用磁盘旧值', () => {
+    const out = saveOnce(MINIMAL, EXISTING) as { pets: Record<string, unknown>[] };
+    const pet = out.pets[0];
+    assert.equal(pet.whisperEnabled, true, '未传时不得把 whisperEnabled 丢掉（否则读取侧回落默认）');
+    assert.equal(pet.mode, 'wander');
+  });
+
+  test('传了 menuItems → 以请求体为准（旧值不反向覆盖）', () => {
+    const next = [{ id: 'animations', label: '点这个', visible: true }];
+    const out = saveOnce({ pets: [{ ...MINIMAL.pets[0], menuItems: next }] }, EXISTING) as {
+      pets: Record<string, unknown>[];
+    };
+    assert.deepEqual(out.pets[0].menuItems, next);
+  });
+
+  test('磁盘上没有这只宠物（新增）→ 不凭空造可选键，读取侧再取默认', () => {
+    const out = saveOnce({
+      pets: [{ ...MINIMAL.pets[0], id: 'newpet' }],
+    }) as { pets: Record<string, unknown>[] };
+    const pet = out.pets[0];
+    assert.equal('menuItems' in pet, false, '新增宠物不应写出默认 menuItems');
+    assert.equal('whisperEnabled' in pet, false);
+  });
+
+  test('没有 existing（首次保存）→ 行为与以前一致（不写可选键）', () => {
+    const out = saveOnce(MINIMAL) as { pets: Record<string, unknown>[] };
+    assert.equal('menuItems' in out.pets[0], false);
+  });
+});

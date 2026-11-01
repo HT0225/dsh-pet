@@ -777,6 +777,20 @@ export function saveUserConfig(
   const o = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   const arr = Array.isArray(o.pets) ? o.pets : null;
   if (!arr || !arr.length) return null;
+  // 逐只读回磁盘上的旧实例（按 id 对齐）：**请求体没传的可选字段一律沿用磁盘旧值**。
+  //
+  // 为什么必须这样：pets 是「白名单重建」，早期实现对没传的 menuItems / menuStyle /
+  // whisperEnabled / mode / assetRoot 直接写 undefined —— JSON 序列化后键消失，读取侧于是
+  // 回落**内置默认**。于是一次只提交了 size/position 的保存，就把用户调好的右键菜单
+  // （哪些项可见、改过的文案、暖色外观）整份重置成默认。真实踩过：main 的菜单从
+  // 「只有动作可见 + scale/圆角16/#fff7e6」被一键打回「8 项全开 + 默认外观」。
+  const existingPets = new Map<string, Record<string, unknown>>();
+  const existingArr = existing && Array.isArray(existing.pets) ? existing.pets : [];
+  for (const ep of existingArr) {
+    if (ep && typeof ep === 'object' && typeof (ep as Record<string, unknown>).id === 'string') {
+      existingPets.set(String((ep as Record<string, unknown>).id), ep as Record<string, unknown>);
+    }
+  }
   const out: unknown[] = [];
   for (const p of arr) {
     if (!p || typeof p !== 'object') return null;
@@ -784,6 +798,10 @@ export function saveUserConfig(
     const id = String(pp.id ?? '');
     // 有意过滤文件名非法字符（Windows 保留符 + 控制字符），防止配置值逃逸 main-config.jsonc 路径
     if (!id || id.length > 64 || ID_FORBIDDEN.test(id)) return null;
+    const prev = existingPets.get(id);
+    /** 可选字段：请求体传了就用传的，没传就沿用磁盘旧值（都没有才不写这个键） */
+    const keep = (provided: unknown, key: string): unknown =>
+      provided !== undefined ? provided : prev ? prev[key] : undefined;
     const size = Number(pp.size);
     if (!Number.isFinite(size) || size <= 0) return null;
     // 显示名：可重复不校验唯一；缺失/留空/非字符串 → 按该宠物 id 处理（兼容旧配置）并告警
@@ -794,24 +812,25 @@ export function saveUserConfig(
     }
     const balanceEnabled = pp.balanceEnabled;
     if (typeof balanceEnabled !== 'boolean') return null;
-    const whisperEnabled = pp.whisperEnabled;
+    // 以下都是**可选** per-pet 字段：请求体没传 → 沿用磁盘旧值（见上方 existingPets 的说明），
+    // 磁盘也没有才不写这个键（读取侧再取内置默认）。传了就必须合法，非法整份拒绝。
+    const whisperEnabled = keep(pp.whisperEnabled, 'whisperEnabled');
     if (whisperEnabled !== undefined && typeof whisperEnabled !== 'boolean') return null;
-    // 宠物固定（随机链不再抽「转向 / 移动」两档）：与上面两个开关同语义——可选，
-    // 传了必须是布尔，没传则走下面的读取侧默认值（内置默认 false = 保持原行为）。
-    const fixedEnabled = pp.fixedEnabled;
+    const fixedEnabled = keep(pp.fixedEnabled, 'fixedEnabled');
     if (fixedEnabled !== undefined && typeof fixedEnabled !== 'boolean') return null;
-    // 行为模式（mode）：可选；传了必须是 wander/follow/idle 之一（与 fixedEnabled 同语义：
-    // 没传 = 落盘缺键 → 读取侧按 fixedEnabled 迁移回落）
-    const mode = pp.mode;
+    // 行为模式（mode）：传了必须是 wander/follow/idle 之一
+    const mode = keep(pp.mode, 'mode');
     if (mode !== undefined && !(typeof mode === 'string' && PET_MODE_SET.has(mode))) return null;
     const display = String(pp.display ?? '');
     if (!PET_DISPLAY_SET.has(display)) return null;
     // 菜单项 / 菜单外观（条目级，设置页「右键菜单」区编辑）：传了必须整段合法（后端权威闸，
-    // 前端已按同一套规则先拦），没传则落盘缺键 → 读取侧合并取默认（与四开关同语义）。
-    const menuItems = pp.menuItems;
+    // 前端已按同一套规则先拦）；没传则沿用磁盘旧值 —— 这是「一次只改大小的保存把用户调好的
+    // 菜单整份打回默认」那次事故的直接修复点。
+    const menuItems = keep(pp.menuItems, 'menuItems');
     if (menuItems !== undefined && !menuItemsValid(menuItems)) return null;
-    const menuStyle = pp.menuStyle;
+    const menuStyle = keep(pp.menuStyle, 'menuStyle');
     if (menuStyle !== undefined && !menuStyleValid(menuStyle)) return null;
+    const assetRoot = typeof pp.assetRoot === 'string' && pp.assetRoot ? pp.assetRoot : keep(pp.assetRoot, 'assetRoot');
     const pos = pp.position && typeof pp.position === 'object' ? (pp.position as Record<string, unknown>) : {};
     const corner = String(pos.corner ?? '');
     if (!CORNER_SET.has(corner)) return null;
@@ -821,15 +840,15 @@ export function saveUserConfig(
     out.push({
       id,
       name,
-      ...(typeof pp.assetRoot === 'string' && pp.assetRoot ? { assetRoot: pp.assetRoot } : {}),
+      ...(typeof assetRoot === 'string' && assetRoot ? { assetRoot } : {}),
       size,
       balanceEnabled,
-      whisperEnabled,
-      fixedEnabled,
-      mode,
+      ...(whisperEnabled !== undefined ? { whisperEnabled } : {}),
+      ...(fixedEnabled !== undefined ? { fixedEnabled } : {}),
+      ...(mode !== undefined ? { mode } : {}),
       display,
-      menuItems,
-      menuStyle,
+      ...(menuItems !== undefined ? { menuItems } : {}),
+      ...(menuStyle !== undefined ? { menuStyle } : {}),
       position: { corner, marginX, marginY },
     });
   }
