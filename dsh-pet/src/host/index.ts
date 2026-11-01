@@ -1069,7 +1069,14 @@ export function apply(ctx: any): void {
     // 文件宠物/角色项目的设置页编辑走这里；main 条目仍走 PUT /config。
     if (rest === 'pet-update') {
       if (method !== 'POST') return { kind: 'json', status: 405, obj: { error: 'method not allowed' } };
-      let input: { id?: unknown; size?: unknown; display?: unknown; position?: unknown; assetRoot?: unknown };
+      let input: {
+        id?: unknown;
+        size?: unknown;
+        display?: unknown;
+        position?: unknown;
+        assetRoot?: unknown;
+        whisperPrompt?: unknown;
+      };
       try {
         input = JSON.parse(body ?? '');
       } catch {
@@ -1111,7 +1118,18 @@ export function apply(ctx: any): void {
         }
         patch.assetRoot = ar;
       }
-      if (!Object.keys(patch).length) return { kind: 'json', status: 400, obj: { error: '没有要更新的字段' } };
+      // 人设是**条目级**顶层字段（whisperPrompt），不是 pets[] 里的字段：单独接一个入参，
+      // 写盘时作为顶层键交给 saveUserConfig（它已在白名单里）。空串合法 = 清空人设。
+      let persona: string | undefined;
+      if (input.whisperPrompt !== undefined) {
+        if (typeof input.whisperPrompt !== 'string') {
+          return { kind: 'json', status: 400, obj: { error: 'whisperPrompt 必须是字符串' } };
+        }
+        persona = input.whisperPrompt;
+      }
+      if (!Object.keys(patch).length && persona === undefined) {
+        return { kind: 'json', status: 400, obj: { error: '没有要更新的字段' } };
+      }
       const file =
         hit.entry === 'main'
           ? { path: userConfigPath, raw: readUserConfig(configPaths) }
@@ -1120,7 +1138,7 @@ export function apply(ctx: any): void {
       const pets = (hit.conf.pets as Record<string, unknown>[]).map((p) =>
         p.id === hit.pet.id ? { ...p, ...patch } : p,
       );
-      const clean = saveUserConfig({ pets }, file.raw);
+      const clean = saveUserConfig({ pets, ...(persona !== undefined ? { whisperPrompt: persona } : {}) }, file.raw);
       if (!clean) return { kind: 'json', status: 400, obj: { error: '配置不合法' } };
       try {
         await mkdir(join(file.path, '..'), { recursive: true });

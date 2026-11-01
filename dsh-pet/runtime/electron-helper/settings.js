@@ -139,6 +139,9 @@ function deriveDraft() {
   const main = (merged && merged.main) || {};
   const base = Array.isArray(main.pets) ? main.pets.filter((p) => p && p.extra !== true) : [];
   const phys = main.physics && typeof main.physics === 'object' ? main.physics : {};
+  /** 条目级人设（whisperPrompt）：main 与文件宠物都从各自条目的顶层取 */
+  const personaOf = (conf) => (conf && typeof conf.whisperPrompt === 'string' ? conf.whisperPrompt : '');
+  const ers = main.eventsRefreshSec && typeof main.eventsRefreshSec === 'object' ? main.eventsRefreshSec : {};
 
   // main 条目的宠物
   const mainPets = base.map((p) => ({
@@ -150,6 +153,8 @@ function deriveDraft() {
     size: Number(p.size) || 462,
     balanceEnabled: p.balanceEnabled === true,
     whisperEnabled: p.whisperEnabled === true,
+    /** 人设（条目级顶层字段）：碎碎念与对话共用同一份，可在设置页直接编辑 */
+    persona: personaOf(main),
     mode: PET_MODES.includes(p.mode) ? p.mode : p.fixedEnabled === true ? 'idle' : 'wander',
     display: ['web', 'desktop', 'both', 'none'].includes(p.display) ? p.display : 'both',
     menuItems: DEFAULT_MENU_ITEMS.map((d) => {
@@ -180,6 +185,8 @@ function deriveDraft() {
           size: Number(p.size) || 280,
           balanceEnabled: p.balanceEnabled === true,
           whisperEnabled: p.whisperEnabled === true,
+          /** 文件宠物/角色的人设来自它自己的 config.json 顶层（人设.json 已在读取侧并进去） */
+          persona: personaOf(conf),
           mode: PET_MODES.includes(p.mode) ? p.mode : p.fixedEnabled === true ? 'idle' : 'wander',
           display: ['web', 'desktop', 'both', 'none'].includes(p.display) ? p.display : 'both',
           menuItems: DEFAULT_MENU_ITEMS.map((d) => {
@@ -207,6 +214,10 @@ function deriveDraft() {
       confineToScreen: main.confineToScreen === true,
       chatMemoryRounds: Number(main.chatMemoryRounds) || 0,
       chatImageLimit: Number(main.chatImageLimit) || 0,
+      /** 碎碎念周期（秒）：eventsRefreshSec.whisper —— 桌宠自动说话的节奏 */
+      whisperSec: Number(ers.whisper) > 0 ? Number(ers.whisper) : 300,
+      /** 余额刷新周期（秒）：eventsRefreshSec.balance */
+      balanceSec: Number(ers.balance) > 0 ? Number(ers.balance) : 1800,
     },
     physics: {
       gravity: Number.isFinite(Number(phys.gravity)) ? Number(phys.gravity) : 1400,
@@ -252,6 +263,17 @@ function numberField(label, value, onInput, options = {}) {
     oninput: (e) => onInput(e.target.value === '' ? NaN : Number(e.target.value)),
   });
   return el('label', { class: 'field' }, el('span', { class: 'lbl', text: label }), input);
+}
+
+/** 多行文本框（人设这类长文本用；与 textField 同一套 label 布局） */
+function textAreaField(label, value, onInput, options = {}) {
+  const input = el('textarea', {
+    value,
+    rows: String(options.rows || 4),
+    placeholder: options.placeholder || '',
+    oninput: (e) => onInput(e.target.value),
+  });
+  return el('label', { class: 'field wide' }, el('span', { class: 'lbl', text: label }), input);
 }
 
 /** 滑杆 + 数字回显（尺寸与物理参数用） */
@@ -573,6 +595,22 @@ function renderPets() {
       }),
     );
     card.append(toggles);
+    // 人设（条目级）：碎碎念与对话共用同一份。角色项目另有人设.json，这里写的是
+    // config.json 顶层 whisperPrompt（优先级高于 人设.json，改动即时落盘到该条目的配置文件）。
+    card.append(
+      textAreaField(
+        '人设（碎碎念与对话共用 · 留空则只用名字）',
+        pet.persona || '',
+        (v) => {
+          pet.persona = v;
+          markDirty();
+        },
+        {
+          rows: 5,
+          placeholder: '例：你是主人桌面上的 Q 版橙发大小姐，说话优雅傲娇、嘴硬心软。不要提你是 AI。',
+        },
+      ),
+    );
     card.append(renderMenuEditor(pet));
     list.append(card);
   });
@@ -598,6 +636,24 @@ function renderGlobals() {
   add('对话配图', 'chatImageEnabled');
   add('抛掷锁定当前屏幕', 'confineToScreen');
   box.append(
+    numberField(
+      '碎碎念周期（秒 · 桌宠自动说话的间隔）',
+      g.whisperSec,
+      (v) => {
+        g.whisperSec = v;
+        markDirty();
+      },
+      { min: 30, max: 86400 },
+    ),
+    numberField(
+      '余额刷新周期（秒）',
+      g.balanceSec,
+      (v) => {
+        g.balanceSec = v;
+        markDirty();
+      },
+      { min: 60, max: 86400 },
+    ),
     numberField(
       '对话记忆轮数（0 = 不带历史）',
       g.chatMemoryRounds,
@@ -726,14 +782,30 @@ function validateDraft() {
   if (!Number.isFinite(Number(g.chatMemoryRounds)) || Number(g.chatMemoryRounds) < 0)
     errors.push('对话记忆轮数必须 ≥ 0');
   if (!Number.isFinite(Number(g.chatImageLimit)) || Number(g.chatImageLimit) < 0) errors.push('配图张数上限必须 ≥ 0');
+  // 周期：宿主 eventsRefreshSecValid 要求每个值都是有限正数（0/负数/NaN 一律 400）
+  for (const [key, label] of [
+    ['whisperSec', '碎碎念周期'],
+    ['balanceSec', '余额刷新周期'],
+  ]) {
+    const v = Number(g[key]);
+    if (!Number.isFinite(v) || v <= 0) errors.push(`${label}必须是大于 0 的秒数`);
+  }
   return errors;
 }
 
 /** 草稿 → PUT /config 请求体（只含 main 条目宠物；文件宠物/角色项目走 /pet-update 单独保存） */
 function saveBody() {
   const mainPets = draft.pets.filter((p) => p._entry === 'main');
+  // 人设是条目级顶层字段（不是 pets[] 里的），取第一只 main 宠物的（同一条目共用一份）
+  const persona = mainPets.length ? String(mainPets[0].persona || '') : undefined;
   const body = {
     ...draft.globals,
+    // 只把事件周期这一段写给宿主（globals 里除此之外的字段宿主本就认）
+    eventsRefreshSec: {
+      whisper: Number(draft.globals.whisperSec) || 300,
+      balance: Number(draft.globals.balanceSec) || 1800,
+    },
+    ...(persona !== undefined ? { whisperPrompt: persona } : {}),
     chatMemoryRounds: Number(draft.globals.chatMemoryRounds),
     chatImageLimit: Number(draft.globals.chatImageLimit),
     physics: { ...draft.physics },
@@ -765,11 +837,13 @@ function saveBody() {
   return body;
 }
 
-/** 文件宠物/角色项目 → /pet-update 请求体（只含该宠物自己的 size/display/position/assetRoot） */
+/** 文件宠物/角色项目 → /pet-update 请求体（只含该宠物自己的 size/display/position/assetRoot/人设） */
 function filePetUpdateBody(pet) {
   return {
     id: pet.id,
     ...(pet.assetRoot && pet.assetRoot !== pet._entry ? { assetRoot: pet.assetRoot } : {}),
+    // 人设是条目级顶层字段，宿主会写进该角色自己的 config.json（优先于人设.json）
+    whisperPrompt: String(pet.persona || ''),
     size: Number(pet.size),
     display: pet.display,
     position: {

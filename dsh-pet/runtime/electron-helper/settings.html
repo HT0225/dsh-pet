@@ -139,6 +139,7 @@
       }
       input[type='text'],
       input[type='number'],
+      textarea,
       select {
         height: 32px;
         padding: 0 9px;
@@ -151,8 +152,21 @@
         min-width: 0;
         width: 100%;
       }
+      /* 人设这类多行文本：高度自适应、允许纵向拉伸、行高放宽便于阅读 */
+      textarea {
+        height: auto;
+        min-height: 84px;
+        padding: 8px 9px;
+        line-height: 1.55;
+        resize: vertical;
+      }
+      /* 跨整行的字段（人设）：不参与 grid 的列分配 */
+      label.field.wide {
+        grid-column: 1 / -1;
+      }
       input[type='text']:focus,
       input[type='number']:focus,
+      textarea:focus,
       select:focus {
         outline: none;
         border-color: #2f6fed;

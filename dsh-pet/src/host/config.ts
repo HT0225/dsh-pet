@@ -225,6 +225,12 @@ interface PetFileEntry {
   /** 文件名前缀 = 条目 key = 素材根 */
   prefix: string;
   path: string;
+  /**
+   * 角色项目的人设文件（`characters/<名>/人设.json`）：有就用它的 `whisperPrompt`
+   * 作为该条目的默认人设（config.json 自己写了 whisperPrompt 则优先）。
+   * legacy 的 `pet/<名>-config.json` 没有约定人设文件 → undefined。
+   */
+  personaFile?: string;
 }
 
 /** 扫描 pet/ 目录 + characters/ 目录：文件宠物与角色项目 → 条目（按文件名排序） */
@@ -257,7 +263,12 @@ function scanPetFiles(petDir: string): PetFileEntry[] {
       // 跳过 main（它是默认角色，走 main-config.jsonc 而非项目目录）与非法目录名
       if (!dir.isDirectory() || dir.name === 'main' || !/^[a-zA-Z0-9_-]+$/.test(dir.name)) continue;
       const file = join(projectRoot, dir.name, 'config.json');
-      if (existsSync(file)) projects.set(dir.name, { prefix: dir.name, path: file });
+      if (!existsSync(file)) continue;
+      // 人设文件：约定名 `人设.json`（素材源项目就是这个布局）；也接受 `persona.json` 便于非中文环境
+      const personaCn = join(projectRoot, dir.name, '人设.json');
+      const personaEn = join(projectRoot, dir.name, 'persona.json');
+      const personaFile = existsSync(personaCn) ? personaCn : existsSync(personaEn) ? personaEn : undefined;
+      projects.set(dir.name, { prefix: dir.name, path: file, ...(personaFile ? { personaFile } : {}) });
     }
   }
   return [...projects.values()].sort((a, b) => a.prefix.localeCompare(b.prefix));
@@ -664,6 +675,29 @@ function mergePet(
 }
 
 /**
+ * 角色项目的人设注入：`characters/<名>/人设.json` 里的人设补进该条目的 `whisperPrompt`。
+ *
+ * 为什么需要：角色项目的约定布局是「config.json（动画池/物理）+ 人设.json（人格）」，而
+ * 条目级字段 `whisperPrompt` 的基座是**内置默认**（主宠物那段蓝毛小女仆文案）。不读人设文件
+ * 的话，所有角色都会用主宠物的人设说话——角色再多也是同一个人在念台词。
+ *
+ * 优先级：config.json 自己写了 `whisperPrompt` → 用它的（显式覆盖）；否则用人设文件的。
+ * 人设文件里的其它键（schemaVersion / characterId / characterName）不参与配置合并，只取
+ * `whisperPrompt`；解析失败静默忽略（不阻断该角色加载）。
+ */
+function withPersona(parsed: Record<string, unknown>, personaFile: string | undefined): Record<string, unknown> {
+  if (!personaFile) return parsed;
+  if (typeof parsed.whisperPrompt === 'string' && parsed.whisperPrompt.length > 0) return parsed;
+  const persona = readJsonc(personaFile);
+  const prompt = persona && typeof persona.whisperPrompt === 'string' ? persona.whisperPrompt : '';
+  if (!prompt) {
+    warnOnce('persona:' + personaFile, '人设文件缺少可用的 whisperPrompt，已忽略：' + personaFile);
+    return parsed;
+  }
+  return { ...parsed, whisperPrompt: prompt };
+}
+
+/**
  * 唯一读取函数：内置默认 + 用户主配置 + 文件宠物逐字段合并后的完成品聚合。
  * 返回 { main: {...}, test1: {...}, ... } —— 每个条目都是原文件结构且所有字段已填满，
  * 消费端直接读，不做任何校验/兜底。每次调用重新读文件：修改配置刷新/重启即生效。
@@ -692,7 +726,13 @@ export function readAllConfig(paths: ConfigPaths): Record<string, Record<string,
       warnOnce('file:' + file.path, '文件宠物配置解析失败，已跳过：' + file.path);
       continue;
     }
-    out[file.prefix] = mergeEntry(filePetBase, parsed, file.prefix + '-config.json', basePets, seenIds);
+    out[file.prefix] = mergeEntry(
+      filePetBase,
+      withPersona(parsed, file.personaFile),
+      file.prefix + '-config.json',
+      basePets,
+      seenIds,
+    );
   }
   return out;
 }
@@ -820,6 +860,14 @@ export function saveUserConfig(
   // 与 chatMemoryRounds 同一套语义——传了就校验后进白名单，没传则走下面的透传保留。
   const cil = o.chatImageLimit;
   if (cil !== undefined && !topFieldValid('chatImageLimit', cil)) return null;
+  // whisperPrompt（人设；设置页「人设」文本框写的就是它）：与上面几个同语义——传了就校验后
+  // 进白名单。空串是**合法**的（= 清空人设，只用「你的名字是 X」那句），所以只校验类型。
+  const wp = o.whisperPrompt;
+  if (wp !== undefined && typeof wp !== 'string') return null;
+  // eventsRefreshSec（碎碎念 / 余额的刷新周期秒数；设置页两个周期输入框写的就是它）：
+  // 整段校验（每个值都是有限正数），与读取侧 eventsRefreshSecValid 同一份规则。
+  const ers = o.eventsRefreshSec;
+  if (ers !== undefined && !eventsRefreshSecValid(ers)) return null;
   const cleanModel = (v: Record<string, unknown>): { provider: string; model: string } => ({
     provider: String(v.provider).trim(),
     model: String(v.model).trim(),
@@ -836,6 +884,13 @@ export function saveUserConfig(
   // 数值归一化落盘：请求体传 "9" 也存成 9（与读取侧 topFieldValid 的 Number() 口径一致）
   if (cmr !== undefined) outConfig.chatMemoryRounds = Number(cmr);
   if (cil !== undefined) outConfig.chatImageLimit = Number(cil);
+  if (wp !== undefined) outConfig.whisperPrompt = wp;
+  // eventsRefreshSec 整段替换（与读取侧合并口径一致：写了就整段用自己的）；数值归一化
+  if (ers !== undefined) {
+    const clean: Record<string, number> = {};
+    for (const [k, v] of Object.entries(ers as Record<string, unknown>)) clean[k] = Number(v);
+    outConfig.eventsRefreshSec = clean;
+  }
   // 透传保留：请求体未携带的顶层字段，从 existing（磁盘现有用户文件）原样带回——
   // 设置页只提交 pets(+全局开关+physics+模型+对话历史条数)，手改的 whisperPrompt/memes/... 借此保住。
   // 白名单字段只在「请求体传了」时才算白名单（已由上方写入）；未传时走这里透传磁盘旧值——
@@ -849,6 +904,8 @@ export function saveUserConfig(
   if (cm !== undefined) bodyOwned.add('chatModel');
   if (cmr !== undefined) bodyOwned.add('chatMemoryRounds');
   if (cil !== undefined) bodyOwned.add('chatImageLimit');
+  if (wp !== undefined) bodyOwned.add('whisperPrompt');
+  if (ers !== undefined) bodyOwned.add('eventsRefreshSec');
   if (existing && typeof existing === 'object') {
     for (const key of Object.keys(existing)) {
       if (bodyOwned.has(key)) continue; // 白名单字段由请求体决定

@@ -1226,3 +1226,107 @@ describe('右键菜单配置 —— menuItemsValid / menuStyleValid / saveUserCo
     assert.equal((noMenu as { pets: Record<string, unknown>[] }).pets[0].menuItems, undefined);
   });
 });
+
+describe('角色项目的人设文件 —— characters/<名>/人设.json', () => {
+  /** 建一套「内置默认 + 一个角色项目目录」的路径，跑完清理 */
+  function withCharacter(opts: {
+    config: Record<string, unknown>;
+    persona?: unknown;
+    personaName?: string;
+  }): Record<string, Record<string, unknown>> {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-pet-persona-'));
+    try {
+      const petDir = join(dir, 'pet');
+      const charDir = join(dir, 'characters', 'ojousama');
+      mkdirSync(charDir, { recursive: true });
+      mkdirSync(petDir, { recursive: true });
+      const paths: ConfigPaths = {
+        defaultFile: join(dir, 'default.jsonc'),
+        userFile: join(dir, 'main-config.jsonc'),
+        petDir,
+      };
+      writeFileSync(paths.defaultFile, JSON.stringify(BASE));
+      writeFileSync(join(charDir, 'config.json'), JSON.stringify(opts.config));
+      if (opts.persona !== undefined) {
+        writeFileSync(join(charDir, opts.personaName ?? '人设.json'), JSON.stringify(opts.persona));
+      }
+      return readAllConfig(paths);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  /** 一个合法的角色项目 config（动画池写全，pets 一只） */
+  const CHAR_CONFIG = {
+    pets: [
+      {
+        id: 'ojousama',
+        name: '橙毛大小姐',
+        size: 462,
+        balanceEnabled: false,
+        display: 'both',
+        position: { corner: 'bottom-left', marginX: 10, marginY: 10 },
+      },
+    ],
+    animations: BASE.animations,
+    animationWeights: BASE.animationWeights,
+  };
+
+  test('人设.json 里的 whisperPrompt 成为该条目的人设', () => {
+    const out = withCharacter({
+      config: CHAR_CONFIG,
+      persona: { schemaVersion: 1, characterId: 'ojousama', whisperPrompt: '你是橙毛大小姐，傲娇但心软。' },
+    });
+    assert.equal(out.ojousama?.whisperPrompt, '你是橙毛大小姐，傲娇但心软。');
+  });
+
+  test('config.json 自己写了 whisperPrompt → 它优先（人设文件不覆盖显式配置）', () => {
+    const out = withCharacter({
+      config: { ...CHAR_CONFIG, whisperPrompt: '配置里的这个人设' },
+      persona: { whisperPrompt: '人设文件里的那个人设' },
+    });
+    assert.equal(out.ojousama?.whisperPrompt, '配置里的这个人设');
+  });
+
+  test('没有人设文件 → 回落内置默认（主宠物那段），不报错', () => {
+    const out = withCharacter({ config: CHAR_CONFIG });
+    assert.equal(out.ojousama?.whisperPrompt, BASE.whisperPrompt);
+  });
+
+  test('人设文件非法 JSON / 缺 whisperPrompt → 忽略并回落默认（不阻断角色加载）', () => {
+    for (const persona of [{ schemaVersion: 1 }, { whisperPrompt: '' }, { whisperPrompt: 123 }]) {
+      const out = withCharacter({ config: CHAR_CONFIG, persona });
+      assert.equal(out.ojousama?.whisperPrompt, BASE.whisperPrompt, `${JSON.stringify(persona)} 应回落默认`);
+      assert.ok(out.ojousama, '角色本身仍必须被加载');
+      assert.equal((out.ojousama?.pets as unknown[]).length, 1);
+    }
+  });
+
+  test('persona.json（英文名）同样被识别', () => {
+    const out = withCharacter({
+      config: CHAR_CONFIG,
+      persona: { whisperPrompt: '你是橙毛大小姐（英文文件名）。' },
+      personaName: 'persona.json',
+    });
+    assert.equal(out.ojousama?.whisperPrompt, '你是橙毛大小姐（英文文件名）。');
+  });
+
+  test('legacy pet/<名>-config.json 没有约定人设文件 → 走内置默认', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-pet-persona-legacy-'));
+    try {
+      const petDir = join(dir, 'pet');
+      mkdirSync(petDir, { recursive: true });
+      const paths: ConfigPaths = {
+        defaultFile: join(dir, 'default.jsonc'),
+        userFile: join(dir, 'main-config.jsonc'),
+        petDir,
+      };
+      writeFileSync(paths.defaultFile, JSON.stringify(BASE));
+      writeFileSync(join(petDir, 'pig-config.json'), JSON.stringify(CHAR_CONFIG));
+      const out = readAllConfig(paths);
+      assert.equal(out.pig?.whisperPrompt, BASE.whisperPrompt);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
