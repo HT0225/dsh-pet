@@ -157,8 +157,12 @@ function injectAssets() {
 // 这条通道是必需的——桌面几何原先只在窗口创建时经 URL query 注入一次，运行期永不更新。
 if (window.petBridge && window.petBridge.onDisplays) {
   window.petBridge.onDisplays((geo) => {
+    // 先记下**变化前**的视口原点：applyDeskGeometry 会就地改写 VIEW，之后就拿不到旧值了。
+    // relayout 需要它做「旧视口相对 → 世界坐标 → 新视口相对」的换算，否则视口原点随拓扑
+    // 平移时宠物会被误判越界、每开合一次漂一次（#193，上游 9fce72d）。
+    const prevView = { x: VIEW.x, y: VIEW.y, w: VIEW.w, h: VIEW.h };
     if (!applyDeskGeometry(geo)) return;
-    for (const s of sprites) s.relayout();
+    for (const s of sprites) s.relayout(prevView);
   });
 }
 
@@ -171,8 +175,10 @@ if (window.petBridge && window.petBridge.onDisplays) {
 window.addEventListener('resize', () => {
   if (!IS_WINDOWED && window.innerWidth > 0 && window.innerHeight > 0) {
     const rect = { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight };
+    // 与 pet:displays 同一条：改动前先留旧视口给 relayout
+    const prevView = { x: VIEW.x, y: VIEW.y, w: VIEW.w, h: VIEW.h };
     if (applyDeskGeometry({ hull: rect, areas: [rect], panels: [rect], primaryIndex: 0 })) {
-      for (const s of sprites) s.relayout();
+      for (const s of sprites) s.relayout(prevView);
       return; // relayout 已按新几何摆位，无需再 position()
     }
   }

@@ -21,6 +21,7 @@ import {
   clampReachableBox,
   indexAtPoint,
   nearestIndex,
+  rebaseCenter,
   rectAtPoint,
   regionHoleRatio,
   translateRects,
@@ -363,7 +364,7 @@ describe('planMove —— Y 方向偏移（自由散步 XY 随机走）', () => 
     maxDist: 300,
     margin: 24,
     halfW: SIZE / 2,
-    halfH: SIZE * 9 / 16 / 2,
+    halfH: (SIZE * 9) / 16 / 2,
     sideAllow: SIDE_ALLOW,
   };
 
@@ -411,7 +412,9 @@ describe('planMove —— Y 方向偏移（自由散步 XY 随机走）', () => 
   });
 
   test('给了 yDist 但没给 halfH → 跳过 Y 尝试（安全降级，纯水平）', () => {
-    const { halfH: _omit, ...noHalfH } = base;
+    // 显式删掉 halfH（不用解构忽略变量，避免 lint 的 no-unused-vars）
+    const noHalfH = { ...base };
+    delete (noHalfH as { halfH?: number }).halfH;
     const plan = planMove({ ...noHalfH, yDist: { min: 100, max: 200 } });
     assert.ok(plan);
     assert.equal(plan!.targetYRatio, plan!.startYRatio, '缺 halfH 时不该动 Y');
@@ -430,7 +433,7 @@ describe('planMove —— 负距离走位（上游 86181ce 回归）', () => {
     H: 1080,
     margin: 24,
     halfW: SIZE / 2,
-    halfH: SIZE * 9 / 16 / 2,
+    halfH: (SIZE * 9) / 16 / 2,
     sideAllow: SIDE_ALLOW,
   };
 
@@ -547,6 +550,73 @@ describe('clampReachableBox —— 拖出视口松手后宠物不再失联（上
   test('自定义 minVisible 生效', () => {
     const r = clampReachableBox(box(-500, 400), VIEW, 100);
     assert.equal(r.x, -SIZE + 100, 'minVisible=100 时左缘应夹到 -362');
+  });
+});
+
+describe('rebaseCenter —— 显示器拓扑变化后位置不漂移（上游 9fce72d / #193）', () => {
+  // 场景：外接屏在主屏**左侧**（SIDE 在 x<0 一侧），合盖后只剩主屏。
+  // 视口原点 = 所有屏的外接矩形左上角，合盖时从 (−2560, 0) 变成 (0, 0)。
+  // 宠物在副屏上的世界坐标不应因为「视口原点变了」而移动。
+  const MAIN_SCREEN: Rect = { x: 0, y: 0, width: 2560, height: 1392 };
+  const LEFT_SCREEN: Rect = { x: -1920, y: 0, width: 1920, height: 1080 };
+
+  // 双屏时视口原点 = 最左那块屏的左上角
+  const VIEW_TWO = { x: -1920, y: 0 };
+  // 合盖后只剩主屏，视口原点回到 (0,0)
+  const VIEW_ONE = { x: 0, y: 0 };
+
+  test('合盖：宠物在世界坐标中的位置不变（不因视口原点平移而漂移）', () => {
+    // 宠物在副屏（世界坐标 x≈-1000），双屏视口下的相对坐标 = -1000 - (-1920) = 920
+    const centerInTwo = { x: 920, y: 500 };
+    const worldY = centerInTwo.y + VIEW_TWO.y; // = 500
+
+    // 合盖后只剩主屏：世界坐标 -1000 不在任何屏上（主屏从 0 开始）→ 应夹到最近屏
+    const after = rebaseCenter(centerInTwo, VIEW_TWO, VIEW_ONE, [MAIN_SCREEN]);
+    // 换算进新视口后的世界坐标 = after.x + VIEW_ONE.x
+    const worldAfter = after.x + VIEW_ONE.x;
+    // 副屏没了：必须夹到主屏左缘附近（x=0），而不是留在 -1000 之外
+    assert.ok(worldAfter >= MAIN_SCREEN.x - 1, `应夹回主屏可见区：worldX=${worldAfter}`);
+    assert.ok(worldAfter <= MAIN_SCREEN.x + MAIN_SCREEN.width, `不得越过主屏右缘：worldX=${worldAfter}`);
+    assert.equal(after.y + VIEW_ONE.y, worldY, 'Y 世界坐标应守恒（主屏与副屏同高）');
+  });
+
+  test('A→B→A 往返不漂移（同一世界坐标回到同一相对坐标）', () => {
+    const centerInTwo = { x: 920, y: 500 };
+    // 先去单屏（此时副屏没了，会被夹）
+    const inOne = rebaseCenter(centerInTwo, VIEW_TWO, VIEW_ONE, [MAIN_SCREEN]);
+    // 再回到双屏（副屏又接上）
+    const back = rebaseCenter(inOne, VIEW_ONE, VIEW_TWO, [LEFT_SCREEN, MAIN_SCREEN]);
+    // 第二次往返应与第一次的落点一致（不能越漂越远）
+    const again = rebaseCenter(back, VIEW_TWO, VIEW_ONE, [MAIN_SCREEN]);
+    assert.equal(again.x, inOne.x, 'x 不得在一次往返后继续漂移');
+    assert.equal(again.y, inOne.y, 'y 不得在一次往返后继续漂移');
+  });
+
+  test('视口未变 → 幂等（同一坐标原样返回，不产生位移）', () => {
+    const center = { x: 800, y: 400 };
+    const areas = [MAIN_SCREEN, LEFT_SCREEN];
+    const out = rebaseCenter(center, VIEW_TWO, VIEW_TWO, areas);
+    assert.deepEqual(out, center, '视口未变时必须是恒等变换');
+  });
+
+  test('屏还在 → 世界坐标严格守恒（不做任何夹取）', () => {
+    // 宠物在副屏内，合盖后又接上：世界坐标必须一模一样
+    const centerInTwo = { x: 500, y: 400 }; // 世界 x = 500 - 1920 = -1420（在副屏内）
+    const out = rebaseCenter(centerInTwo, VIEW_TWO, VIEW_TWO, [LEFT_SCREEN, MAIN_SCREEN]);
+    assert.equal(out.x, centerInTwo.x, '屏还在时不得移动');
+    assert.equal(out.y, centerInTwo.y, '屏还在时不得移动');
+  });
+
+  test('旧实现会误判的对照组：直接拿旧坐标夹取会产生位移，rebaseCenter 不会', () => {
+    // 宠物在副屏正中（世界 x=-960），双屏视口下相对 x=960
+    const centerInTwo = { x: 960, y: 500 };
+    // 旧实现：直接把 960 当新视口（原点 0）坐标去夹 → 落到主屏 x=960，世界坐标完全变了
+    const oldResult = clampPointToRegion([MAIN_SCREEN], centerInTwo.x, centerInTwo.y);
+    // 新实现：世界坐标守恒 −960，副屏没了才夹到主屏左缘
+    const newResult = rebaseCenter(centerInTwo, VIEW_TWO, VIEW_ONE, [MAIN_SCREEN]);
+    assert.notEqual(oldResult.x, newResult.x, '新旧实现必须给出不同结果（证明修复真的生效）');
+    // 新结果换算回世界坐标应贴主屏左缘（最接近原位置的合法点）
+    assert.ok(newResult.x + VIEW_ONE.x <= MAIN_SCREEN.x + 1, '应夹到主屏左缘');
   });
 });
 
