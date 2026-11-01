@@ -31,11 +31,11 @@ export interface MenuLeaf {
   /** 播放的动画名（点播动作）；action 优先于 anim */
   anim?: string;
   /** 自定义动作：open-site=打开网站（桌面形态）/ settings=桌宠设置页（浏览器形态）/
-   * show-balance=查看余额；whisper=立即碎碎念一句；chat=打开对话弹窗；home=回到初始位置；
-   * reload=重载配置（桌面端专属：重启桌面 Helper，全部桌面宠物窗口按最新配置重建——
+   * show-balance=查看余额；whisper=立即碎碎念一句；chat=打开对话弹窗；sleep=睡下/叫醒；
+   * home=回到初始位置；reload=重载配置（桌面端专属：重启桌面 Helper，全部桌面宠物窗口按最新配置重建——
    * 浏览器端刷新页面即可，不注入此项）；set-mode=切换行为模式（值见 mode 字段）。
    * 手动触发均不受 whisperEnabled 影响（该字段只关自动周期轮询） */
-  action?: 'open-site' | 'settings' | 'show-balance' | 'whisper' | 'chat' | 'home' | 'reload' | 'set-mode';
+  action?: 'open-site' | 'settings' | 'show-balance' | 'whisper' | 'chat' | 'sleep' | 'home' | 'reload' | 'set-mode';
   /** action==='set-mode' 时的目标模式（wander=自由散步 / follow=跟随鼠标 / idle=原地待机） */
   mode?: PetMode;
 }
@@ -127,8 +127,11 @@ export function buildToolItems(
         break;
       case 'whisper':
       case 'chat':
+      case 'sleep':
       case 'home':
       case 'reload':
+        // sleep = 睡下/叫醒（sprite 自己维护 sleeping 状态，菜单文字由配置给，
+        // 想区分「睡觉 / 起床」就在设置页改文字）
         out.push({ label, action: it.id });
         break;
       case 'mode':

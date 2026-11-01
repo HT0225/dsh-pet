@@ -9,6 +9,7 @@
 // ---- 余额事件（每只宠物按 balanceEnabled 门控；档位与气泡内容来自 shared） ----
 PetSprite.prototype.onBalanceTick = function onBalanceTick(state, tick) {
   if (!this.pet.balanceEnabled) return; // 未启用余额功能 -> 该宠物对余额事件完全免疫（与浏览器一致）
+  if (this.sleeping) return; // 睡着：拒绝打扰（不播档位动画、不弹气泡），醒来后自然跟上
   if (tick === 0 || tick === this.prevTick) return;
   this.prevTick = tick;
   this.showBalanceNow(state);
@@ -26,6 +27,7 @@ PetSprite.prototype.onBalanceTick = function onBalanceTick(state, tick) {
 // 碎碎念展示（本宠物）：随机抽 events.whisper 动画 + 弹文本气泡（10s 消失，与余额同一语义）
 // image：host 随机抽定的配图名称（未开配图/池为空则空串，与浏览器端同一契约）
 PetSprite.prototype.showWhisper = function showWhisper(text, image) {
+  if (this.sleeping) return; // 睡着：不播说话动画、不弹气泡（拒绝打扰）
   const pool = this.animations.events?.whisper;
   if (!pool || pool.length === 0) {
     console.error('[dsh-pet] 配置缺少 animations.events.whisper，无法播放碎碎念动画');

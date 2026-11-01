@@ -54,6 +54,8 @@ async function loadConfig() {
     physics: (merged && merged.main && merged.main.physics) || S.DEFAULT_PHYSICS,
     // 抛掷锁定在当前屏幕（根字段；合并器已填内置默认 false）
     confineToScreen: (merged && merged.main && merged.main.confineToScreen) === true,
+    // 点击音效开关（全局；缺省 = 开）
+    clickSoundEnabled: !(merged && merged.main && merged.main.clickSoundEnabled === false),
   };
 }
 
@@ -80,6 +82,7 @@ async function boot() {
   try {
     const cfg = await loadConfig();
     config = cfg;
+    clickSoundEnabled = cfg.clickSoundEnabled !== false;
     hideError();
     // 可见性口径按形态分：桌面小窗 = display 含 desktop/both；浏览器页 = 含 web/both
     // （与浏览器 overlay 的 isWebVisible 同一规则，见 src/shared/config.ts）。
@@ -184,6 +187,30 @@ window.addEventListener('resize', () => {
   for (const s of sprites) {
     if (s.dragState.active || s.throwRef !== null || s.moveRef !== null) continue;
     s.position();
+  }
+});
+
+// ---------- 快捷键（页面聚焦时生效；桌面壳另有系统级全局快捷键） ----------
+// S = 睡下 / 叫醒（全部宠物一起），R = 重载配置（等同右键「重载配置」，桌面端才会真重启 Helper）
+window.addEventListener('keydown', (event) => {
+  // 带了修饰键的组合交给系统/浏览器（Ctrl+R 刷新、Ctrl+W 关页等，不抢）
+  if (event.ctrlKey || event.metaKey || event.altKey) return;
+  const el = event.target;
+  // 正在输入（对话弹窗、设置页输入框）：不抢按键
+  if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) return;
+  const key = String(event.key || '').toLowerCase();
+  if (key === 's') {
+    event.preventDefault();
+    if (!sprites.length) return;
+    // 以第一只的状态为准：全都在睡 → 全部叫醒；否则全部睡下（多宠同屏时行为可预期）
+    const allSleeping = sprites.every((s) => s.sleeping);
+    for (const s of sprites) {
+      if (allSleeping) s.wake(true);
+      else s.sleep();
+    }
+  } else if (key === 'r') {
+    event.preventDefault();
+    void boot();
   }
 });
 

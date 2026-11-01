@@ -1406,3 +1406,38 @@ describe('saveUserConfig —— 部分字段保存不得打回默认（合并 pe
     assert.equal('menuItems' in out.pets[0], false);
   });
 });
+
+describe('saveUserConfig —— 点击音效开关 clickSoundEnabled（白名单）', () => {
+  test('传了布尔 → 写入；非布尔 → 整份拒绝', () => {
+    const ok = saveUserConfig({
+      pets: [
+        {
+          id: 'main',
+          name: 'main',
+          size: 462,
+          balanceEnabled: false,
+          display: 'both',
+          position: { corner: 'top-left', marginX: 0, marginY: 0 },
+        },
+      ],
+      clickSoundEnabled: false,
+    }) as Record<string, unknown> | null;
+    assert.ok(ok, '合法布尔应通过');
+    assert.equal(ok.clickSoundEnabled, false);
+
+    const bad = saveUserConfig({
+      pets: [
+        {
+          id: 'main',
+          name: 'main',
+          size: 462,
+          balanceEnabled: false,
+          display: 'both',
+          position: { corner: 'top-left', marginX: 0, marginY: 0 },
+        },
+      ],
+      clickSoundEnabled: 'yes',
+    });
+    assert.equal(bad, null, '非布尔必须整份拒绝（宿主回 400）');
+  });
+});

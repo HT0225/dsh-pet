@@ -6,7 +6,7 @@
 //     fixedEnabled / display / position
 //   · 全局默认（本文件是默认值；用户在 main-config.jsonc 里写一次就对**所有宠物**生效，
 //     含 pet/<名>-config.json 定义的种类；种类文件自己写了则覆盖自己那份）：
-//     physics / confineToScreen / whisperImageEnabled / chatImageEnabled /
+//     physics / confineToScreen / whisperImageEnabled / chatImageEnabled / clickSoundEnabled /
 //     chatMemoryRounds / whisperModel / chatModel / eventsRefreshSec
 //   · 条目级（每个条目一份：main 一份、每个种类各一份；种类文件顶层可覆盖）：
 //     whisperPrompt / memes / animations / animationWeights
@@ -38,6 +38,11 @@
   // 碎碎念本身是"随口一句"，没有上下文可选，所以按随机抽（与对话的 AI 选图策略不同）。
   // 必填布尔值；缺失即配置错误。改动后刷新或重启生效。
   "whisperImageEnabled": true,
+  // ===================== 点击音效开关（全局默认，所有宠物共用） =====================
+  // 点宠物时播一声很短的内置合成音（现场用 WebAudio 合成，不需要任何音频素材文件，
+  // 也不会增加包体）。true = 开（默认），false = 静音。
+  // 必填布尔值；缺失按默认 true 处理。设置页「点击音效」写的就是它。
+  "clickSoundEnabled": true,
   // ===================== 表情包：对话配图开关（全局默认，所有宠物共用；种类文件顶层可覆盖） =====================
   // 开启后，对话生成时把全部表情包（名称 + 描述）交给模型，由它按当前语境选 1 张；
   // 模型不选或选了不存在的图则不配图（对话配图是可选点缀，不强制每句都带）。
@@ -268,6 +273,12 @@
         "碎碎念-擦桌碎碎念",
         "碎碎念-发呆碎碎念",
         "碎碎念-对屏碎碎念"
+      ],
+      // 睡觉：右键「睡觉」或按 S 时循环播放这一段（睡着期间随机链停摆、碎碎念/余额不打扰，
+      // 点一下叫醒）。想换睡觉姿态就换这里的动画名；留空/删掉该键时自动回落到
+      // 「本宠物动画池里名字带 睡/憩/眠 的那段」→ 再找不到就用待机首项。
+      "sleep": [
+        "原地小憩沉眠"
       ]
     }
   },

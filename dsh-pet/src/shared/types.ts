@@ -186,7 +186,17 @@ export const PET_MODE_LABELS: Record<PetMode, string> = {
 };
 
 /** 菜单项固定 id 集合（校验与组装共用，顺序 = 未配置时的默认菜单顺序） */
-export const MENU_ITEM_IDS = ['site', 'balance', 'whisper', 'chat', 'mode', 'home', 'reload', 'animations'] as const;
+export const MENU_ITEM_IDS = [
+  'site',
+  'balance',
+  'whisper',
+  'chat',
+  'mode',
+  'sleep',
+  'home',
+  'reload',
+  'animations',
+] as const;
 
 /** 未配置时的默认菜单项（= 上线前的硬编码菜单，行为零变化） */
 export const DEFAULT_MENU_ITEMS: MenuItemConfig[] = [
@@ -195,6 +205,7 @@ export const DEFAULT_MENU_ITEMS: MenuItemConfig[] = [
   { id: 'whisper', label: '碎碎念', visible: true },
   { id: 'chat', label: '对话', visible: true },
   { id: 'mode', label: '模式', visible: true },
+  { id: 'sleep', label: '睡觉', visible: true },
   { id: 'home', label: '回到初始位置', visible: true },
   { id: 'reload', label: '重载配置', visible: true },
   { id: 'animations', label: '动作', visible: true },
@@ -229,6 +240,8 @@ export interface PhysicsParams {
 
 /** config.jsonc 全集——运行时直接使用（ANIM 即本类型） */
 export interface ClientConfig {
+  /** 点击音效开关：true=点宠物时播一声内置合成音（不需要音频素材）；缺失默认开 */
+  clickSoundEnabled: boolean;
   /** 碎碎念配图开关：true=碎碎念每次从表情包池随机抽 1 张连同文本显示（碎碎念无上下文，故随机） */
   whisperImageEnabled: boolean;
   /** 对话配图开关：true=对话时把表情包清单交模型按语境选 1 张（可不选）；false=纯文本 */

@@ -148,3 +148,17 @@ describe('buildToolItems —— mode 模式子菜单（自由散步/跟随鼠标
     assert.deepEqual(buildToolItems(items, opts()), []);
   });
 });
+
+describe('buildToolItems —— 睡觉项（sleep）', () => {
+  test('sleep 项产出 action=sleep（睡下/叫醒由 sprite 自己维护状态）', () => {
+    const out = buildToolItems([{ id: 'sleep', label: '睡一觉', visible: true }], opts());
+    assert.equal(out.length, 1);
+    assert.equal(out[0].label, '睡一觉', 'label 由配置给（想写「起床」也行）');
+    assert.equal((out[0] as { action?: string }).action, 'sleep');
+  });
+
+  test('sleep 项不需要额外开关：不带 balanceEnabled 也给入口', () => {
+    const out = buildToolItems([{ id: 'sleep', label: '睡觉', visible: true }], opts({ balanceEnabled: false }));
+    assert.equal(out.length, 1, '睡觉与余额无关，不该被 balanceEnabled 门控');
+  });
+});

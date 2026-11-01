@@ -80,6 +80,7 @@ const GLOBAL_DEFAULT_KEYS = [
   'confineToScreen',
   'whisperImageEnabled',
   'chatImageEnabled',
+  'clickSoundEnabled',
   'chatImageLimit',
   'chatMemoryRounds',
   'whisperModel',
@@ -393,6 +394,8 @@ function topFieldValid(key: string, value: unknown): boolean {
       return Number.isFinite(n) && n >= 0;
     }
     case 'whisperImageEnabled':
+      return typeof value === 'boolean';
+    case 'clickSoundEnabled':
       return typeof value === 'boolean';
     case 'chatImageEnabled':
       return typeof value === 'boolean';
@@ -854,6 +857,9 @@ export function saveUserConfig(
   }
   const wie = o.whisperImageEnabled;
   if (wie !== undefined && typeof wie !== 'boolean') return null;
+  // 点击音效开关（全局）：只校验类型，缺省由读取侧按内置默认 true 处理
+  const cse = o.clickSoundEnabled;
+  if (cse !== undefined && typeof cse !== 'boolean') return null;
   const cie = o.chatImageEnabled;
   if (cie !== undefined && typeof cie !== 'boolean') return null;
   const cts = o.confineToScreen;
@@ -895,6 +901,7 @@ export function saveUserConfig(
   // 对话历史条数）同样只在请求体**真的传了**时才写（未传则走下面的透传保留，不凭空造值）
   const outConfig: { pets: unknown[]; [key: string]: unknown } = { pets: out };
   if (wie !== undefined) outConfig.whisperImageEnabled = wie;
+  if (cse !== undefined) outConfig.clickSoundEnabled = cse;
   if (cie !== undefined) outConfig.chatImageEnabled = cie;
   if (cts !== undefined) outConfig.confineToScreen = cts;
   if (ph !== undefined) outConfig.physics = ph;
@@ -916,6 +923,7 @@ export function saveUserConfig(
   // 否则整包调用的调用方漏传一个字段，就会把用户既有设置悄悄抹成默认。
   const bodyOwned = new Set(['pets']);
   if (wie !== undefined) bodyOwned.add('whisperImageEnabled');
+  if (cse !== undefined) bodyOwned.add('clickSoundEnabled');
   if (cie !== undefined) bodyOwned.add('chatImageEnabled');
   if (cts !== undefined) bodyOwned.add('confineToScreen');
   if (ph !== undefined) bodyOwned.add('physics');

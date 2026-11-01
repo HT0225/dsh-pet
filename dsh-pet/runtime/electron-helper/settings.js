@@ -211,6 +211,8 @@ function deriveDraft() {
     globals: {
       whisperImageEnabled: main.whisperImageEnabled === true,
       chatImageEnabled: main.chatImageEnabled === true,
+      // 点击音效：缺省开（只有显式写 false 才关）
+      clickSoundEnabled: main.clickSoundEnabled !== false,
       confineToScreen: main.confineToScreen === true,
       chatMemoryRounds: Number(main.chatMemoryRounds) || 0,
       chatImageLimit: Number(main.chatImageLimit) || 0,
@@ -634,6 +636,7 @@ function renderGlobals() {
     );
   add('碎碎念配图', 'whisperImageEnabled');
   add('对话配图', 'chatImageEnabled');
+  add('点击音效', 'clickSoundEnabled');
   add('抛掷锁定当前屏幕', 'confineToScreen');
   box.append(
     numberField(

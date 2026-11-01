@@ -119,6 +119,11 @@ class PetSprite {
     this.tipCursor = null;
     this.balanceView = null;
     this.prevTick = 0;
+    // 睡觉状态（右键「睡觉」/ 页面按 S 触发）：睡着时随机链停在睡觉动画、漫游与跟随停摆、
+    // 碎碎念与余额事件一律不播（拒绝打扰），点一下叫醒。会话内状态，不落盘。
+    this.sleeping = false;
+    this.sleepAnim = null;
+    this.sleepBubbleTimer = null;
     // 说话（碎碎念 / 命令气泡 / 对话回复三合一）：文本/配图由容器统一轮询 /state 后经
     // showWhisper 送进来，本精灵不再自己轮询（改造前的 whisperLoopTimer / broadcastLoopTimer 已删）
     this.whisperOn = false;
@@ -518,6 +523,11 @@ class PetSprite {
 
   // 动画链（与浏览器 pickNext 语义一致，纯逻辑在 shared）
   playIdle() {
+    // 睡着：不掷骰、不漫游，停在睡觉动画上（它是 loop，不会 ended；点一下才醒）
+    if (this.sleeping) {
+      this.ensureSleeping();
+      return;
+    }
     this.stopMove();
     const { animations, animationWeights } = { animations: this.animations, animationWeights: this.weights };
     const roll = Math.random();
@@ -551,8 +561,138 @@ class PetSprite {
     this.playOnce(next);
   }
 
+  // ---- 睡觉 / 叫醒 ----
+  /**
+   * 睡觉动画名，三级回落：
+   *   ① 条目级 `animations.events.sleep` 池（想指定就在配置里写，支持档内候选数组）
+   *   ② 该宠物自己动画池里名字带「睡 / 憩 / 眠」的那段（角色素材常自带）
+   *   ③ 待机池首项（最后兜底，至少不会白屏）
+   * 注意：绝不引用**别的宠物**的动画名 —— 素材按素材根分配，串用会 404。
+   */
+  sleepAnimName() {
+    const pool = this.animations.events && this.animations.events.sleep;
+    if (Array.isArray(pool) && pool.length) {
+      const slot = pool[Math.floor(Math.random() * pool.length)];
+      const name = Array.isArray(slot) ? slot[0] : slot;
+      if (typeof name === 'string' && name) return name;
+    }
+    const own = [];
+    for (const cat of this.animations.categories || []) {
+      for (const a of cat.actions || []) own.push(a);
+    }
+    const hit = own.find((n) => typeof n === 'string' && /睡|憩|眠|sleep|dream/i.test(n));
+    if (hit) return hit;
+    return (this.animations.idle || [])[0] || null;
+  }
+
+  /** 睡着状态下确保停在睡觉动画（loop）。重复调用是幂等的 */
+  ensureSleeping() {
+    if (!this.sleepAnim) this.sleepAnim = this.sleepAnimName();
+    if (!this.sleepAnim) return;
+    if (this.anim === this.sleepAnim && this.once === false) return; // 已经在放
+    this.anim = this.sleepAnim;
+    this.once = false;
+    this.switchTo(this.sleepAnim, false);
+  }
+
+  /** 睡下：停一切运动、收起气泡、切睡觉动画（loop） */
+  sleep() {
+    if (this.sleeping) return;
+    this.sleeping = true;
+    this.sleepAnim = this.sleepAnimName();
+    this.stopMove();
+    this.stopDragFollow();
+    this.stopThrow();
+    // 拒绝打扰：把正在显示的气泡收掉（睡着不说话），并清掉定时器
+    this.whisperOn = false;
+    this.whisperView = null;
+    this.whisperText = '';
+    this.whisperImage = '';
+    if (this.whisperTimer !== null) {
+      window.clearTimeout(this.whisperTimer);
+      this.whisperTimer = null;
+    }
+    this.bubbleOn = false;
+    this.balanceView = null;
+    if (this.bubbleTimer !== null) {
+      window.clearTimeout(this.bubbleTimer);
+      this.bubbleTimer = null;
+    }
+    this.renderBubble();
+    this.ensureSleeping();
+    console.log(
+      '[dsh-pet] ' + new Date().toTimeString().slice(0, 8) + ' pet=' + this.pet.id + ' 睡下（' + this.sleepAnim + '）',
+    );
+  }
+
+  /**
+   * 叫醒。
+   * @param withAnim true = 播一段「被惊醒」的点击回应（用户点的）；false = 静默醒来（如模式切换）
+   */
+  wake(withAnim) {
+    if (!this.sleeping) return;
+    this.sleeping = false;
+    const prev = this.sleepAnim;
+    this.sleepAnim = null;
+    // 惊醒动画：优先点播池里名字带「惊醒 / 吓一跳 / wake」的，找不到就先待机一拍再回随机链
+    const startled =
+      withAnim && prev ? (this.animations.clicks || []).find((n) => /惊醒|吓一跳|wake/i.test(n)) : undefined;
+    console.log('[dsh-pet] ' + new Date().toTimeString().slice(0, 8) + ' pet=' + this.pet.id + ' 醒来');
+    if (startled) {
+      this.pendingSquash = true;
+      this.playOnce(startled);
+      return;
+    }
+    if (this.animations.idle.length) this.playOnce(S.pick(this.animations.idle, this.anim));
+    else this.playIdle();
+  }
+
+  /** 睡 / 醒 切换（右键菜单与快捷键共用） */
+  toggleSleep() {
+    if (this.sleeping) this.wake(true);
+    else this.sleep();
+  }
+
+  // ---- 点击音效（内置合成，不依赖任何音频素材文件） ----
+  /**
+   * 短促的「啵」一声：正弦 880→520Hz 下滑 + 快速起落包络（约 140ms）。
+   * 全部现场合成，因此不需要额外的 .wav/.mp3 素材，也不会增加包体。
+   * 开关：全局 clickSoundEnabled（设置页「点击音效」）。
+   */
+  clickBlip() {
+    if (!clickSoundEnabled) return;
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      if (!window.__petAudioCtx) window.__petAudioCtx = new Ctx();
+      const ac = window.__petAudioCtx;
+      // 浏览器要求音频上下文在用户手势后才能启动：点击本身就是手势，这里唤醒即可
+      if (ac.state === 'suspended') void ac.resume();
+      const t = ac.currentTime;
+      const osc = ac.createOscillator();
+      const gain = ac.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(880, t);
+      osc.frequency.exponentialRampToValueAtTime(520, t + 0.12);
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.exponentialRampToValueAtTime(0.12, t + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.14);
+      osc.connect(gain);
+      gain.connect(ac.destination);
+      osc.start(t);
+      osc.stop(t + 0.16);
+    } catch {
+      /* 无音频设备 / 被浏览器策略阻止：静默跳过，绝不影响点击本身 */
+    }
+  }
+
   handleEnded() {
     if (this.dragState.active) return;
+    // 睡着：任何动画结束都回到睡觉动画上（碎碎念/余额在事件入口已挡掉，这里是兜底）
+    if (this.sleeping) {
+      this.ensureSleeping();
+      return;
+    }
     const { animations } = { animations: this.animations };
     // 事件动画播完：回 idle（与 drag/clicks 同分支，不进随机链）；气泡由定时器自动消失，与动画解耦
     const isEvent = S.isEventAnim(animations.events, this.anim);
@@ -691,6 +831,7 @@ class PetSprite {
 
   /** 跟随单帧：朝光标自由移动（XY 都跟），到位/被占用时停在原地 */
   followTick(dt) {
+    if (this.sleeping) return; // 睡着：不跟随（醒来后由 setMode/startFollow 重新决定）
     const cur = this.cursorNow();
     if (!cur) return;
     // 手握宠物、飞行、右键菜单、对话框、点击回应动画期间：跟随让位（这些交互优先）
@@ -775,6 +916,8 @@ class PetSprite {
   setMode(mode) {
     if (!PET_MODES.includes(mode) || mode === this.mode) return;
     this.mode = mode;
+    // 切模式意味着"要它动起来/换个活法"——睡着就先静默叫醒，否则新模式看起来毫无反应
+    if (this.sleeping) this.wake(false);
     if (mode === 'follow') this.startFollow();
     else this.stopFollow();
     this.playIdle(); // wander=放开随机链 / idle=按 fixed 掷骰 / follow=原地动画（位移交给跟随循环）
@@ -1392,6 +1535,12 @@ class PetSprite {
     }
     const d = this.dragState;
     if (d.active || d.dragging || this.justDragged) return;
+    this.clickBlip(); // 点击音效（开关在设置页；睡着了也叫醒时响一下）
+    // 睡着：点一下就叫醒（播一段惊醒回应），不走进下面的点击回应/积分逻辑
+    if (this.sleeping) {
+      this.wake(true);
+      return;
+    }
     // 积分判定已在 onPointerDown（按下即触发）完成：
     // 本次按下已触发过积分 → 只收手停住、**不**再播普通点击动画（粒子+弹窗即反馈，与浏览器同构）
     if (this.pressScoreFired) {
@@ -1500,6 +1649,10 @@ class PetSprite {
     }
     if (leaf.action === 'chat') {
       this.showChatFromMenu(); // 打开对话弹窗（记忆经 host /chat 读写，浏览器/桌面同一实例共享）
+      return;
+    }
+    if (leaf.action === 'sleep') {
+      this.toggleSleep(); // 睡下 / 叫醒（睡着时点菜单本身就是"叫醒"）
       return;
     }
     if (leaf.action === 'home') {

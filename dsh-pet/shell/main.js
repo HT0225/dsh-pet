@@ -270,8 +270,32 @@ function createTray() {
 }
 
 function registerShortcuts() {
+  // 全局快捷键（任何应用在前台都生效）：
+  //   Ctrl+Alt+H  显示 / 隐藏桌宠
+  //   Ctrl+Alt+S  睡觉 / 叫醒（把 S 键送进页面，走页面里同一套 toggleSleep）
+  //   Ctrl+Alt+R  刷新桌宠页（配置改了但不想等自动重载时用）
+  //   Ctrl+Alt+Q  退出
   globalShortcut.register('CommandOrControl+Alt+H', toggleVisible);
+  globalShortcut.register('CommandOrControl+Alt+S', sendKeyToPetPage('S'));
+  globalShortcut.register('CommandOrControl+Alt+R', () => {
+    if (petWin && !petWin.isDestroyed()) petWin.webContents.reload();
+  });
   globalShortcut.register('CommandOrControl+Alt+Q', () => app.quit());
+}
+
+/**
+ * 把一次按键送进桌宠页（走页面里的 window keydown 处理）。
+ * 用 sendInputEvent 而不是另开一条 IPC：页面侧的行为与用户真的按 S 完全一致，
+ * 不需要为了快捷键再维护第二套"睡/醒"入口（两套必然漂移）。
+ */
+function sendKeyToPetPage(key) {
+  return () => {
+    if (!petWin || petWin.isDestroyed()) return;
+    const wc = petWin.webContents;
+    wc.sendInputEvent({ type: 'keyDown', keyCode: key });
+    wc.sendInputEvent({ type: 'char', keyCode: key });
+    wc.sendInputEvent({ type: 'keyUp', keyCode: key });
+  };
 }
 
 /** 首次运行（没有 config.json）：小窗输入桌宠页地址（含 ?token=…） */
@@ -316,7 +340,8 @@ if (!gotLock) {
     }
   });
 
-  app.whenReady()
+  app
+    .whenReady()
     .then(() => {
       log('壳启动 v' + app.getVersion() + ' config=' + CONFIG_PATH);
       const url = readUrl();
