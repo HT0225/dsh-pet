@@ -16,9 +16,9 @@ import assert from 'node:assert/strict';
 import { PollStateStore } from './state.ts';
 
 describe('PollStateStore —— 初始形态', () => {
-  test('两个全局叶子都是 {counter:0, data:null}（0 = 从未写过，前端首拉当基线）', () => {
+  test('全局叶子是 {counter:0, data:null}（0 = 从未写过，前端首拉当基线）', () => {
     const s = new PollStateStore().read();
-    assert.deepEqual(Object.keys(s.sections).sort(), ['balance', 'notify']);
+    assert.deepEqual(Object.keys(s.sections).sort(), ['balance']);
     for (const leaf of Object.values(s.sections)) assert.deepEqual(leaf, { counter: 0, data: null });
     assert.deepEqual(s.pets, {});
   });
@@ -46,8 +46,8 @@ describe('PollStateStore —— 写入与读取', () => {
 
   test('data 允许 null（表示"还没有数据"，消费端跳过渲染）', () => {
     const store = new PollStateStore();
-    store.writeSection('notify', null);
-    assert.equal(store.read().sections.notify.data, null);
+    store.writeSection('balance', null);
+    assert.equal(store.read().sections.balance.data, null);
   });
 
   test('叶子整体替换：先读到的引用不会被后续写入改动（半新半旧不可能发生）', () => {
@@ -72,8 +72,8 @@ describe('PollStateStore —— counter 必须严格递增（前端唯一的渲�
     const store = new PollStateStore();
     const seen = new Set<number>();
     for (let i = 0; i < 50; i++) {
-      store.writeSection('notify', { i });
-      seen.add(store.read().sections.notify.counter);
+      store.writeSection('balance', { i });
+      seen.add(store.read().sections.balance.counter);
     }
     assert.equal(seen.size, 50, '50 次连写必须拿到 50 个不同的 counter');
   });

@@ -8,7 +8,7 @@
  *
  * 形状：
  *   {
- *     sections: { balance: {counter,data}, notify: {…} },                   // 全局，所有端共享
+ *     sections: { balance: {counter,data} },                                // 全局，所有端共享
  *     pets: { <宠物id>: { say: {counter,data} } }                           // 每只宠物各自一份
  *   }
  *
@@ -31,7 +31,7 @@ export interface StateLeaf {
 }
 
 /** 全局段（所有端共享一份） */
-export type SectionName = 'balance' | 'notify';
+export type SectionName = 'balance';
 
 /** 每宠物段（say = 要说的话；anim = 要播的动画名） */
 export type PetLeafName = 'say' | 'anim';
@@ -56,7 +56,7 @@ export class PollStateStore {
 
   constructor() {
     this.last = 0;
-    this.sections = { balance: emptyLeaf(), notify: emptyLeaf() };
+    this.sections = { balance: emptyLeaf() };
     this.pets = new Map();
   }
 

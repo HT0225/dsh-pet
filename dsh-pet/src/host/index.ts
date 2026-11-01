@@ -46,11 +46,6 @@
  *                                       POST 只回 {ok}，回复同样写 S 的 pets.<id>.say）
  *   /dsh-pet-7340/font|pic             → 字体 / 通知图标素材
  *
- * 系统通知不属于宠物行为、不在这里的旧实现是：浏览器半侧 notify.ts 经 connection 事件流
- * （api.events.mux/host）监听 DSH 事件。但 DSH 0.1.5 已删除该事件流 API——通知改为
- * host 侧监听宿主事件（session/event + agent/error）生成帧写进 S 的 sections.notify，
- * 浏览器统一轮询 /state 后弹 toast（帧契约与 shared/notify.ts 一致；单槽，见下方 pushNotifyFrame）。
- *
  * 桌面模式（Electron 透明窗）没有独立配置文件：宠物显示在哪全部由宠物条目的 display 决定
  * （web=仅浏览器 / desktop=仅桌面 / both=两者 / none=都不显示；缺失时合并器填内置默认值）。
  *
@@ -89,7 +84,6 @@ import {
   userConfigUnparsable,
   type ConfigPaths,
 } from './config';
-import { agentErrorFrame, reduceNotifyFrame, shouldNotifySession, type HostNotifyFrame } from './notify-events';
 import { profileNameFrom, storageEntries } from './storage-paths';
 import { PollStateStore } from './state';
 import { timeContextOf } from './time-context';
@@ -402,18 +396,9 @@ export function apply(ctx: any): void {
     if (own !== undefined && existsSync(own)) return [own];
     return [memesUserRoot, PACKAGE_MEMES_DIR];
   };
-  // 轮询统一状态（S）：前端 1s 轮询的**唯一**数据源（余额 / 工作状态 / 通知 / 宠物说话）。
+  // 轮询统一状态（S）：前端 1s 轮询的**唯一**数据源（余额 / 宠物说话）。
   // 所有写入走 state.writeSection / writePet（由它统一更新 counter），见 ./state 的说明。
   const state = new PollStateStore();
-  // 系统通知帧：host 监听 DSH 宿主事件生成通知帧（帧契约与 shared/notify.ts 一致），写进 S 的
-  // sections.notify，浏览器 1s 轮询 /state 后弹 toast。
-  // 背景：DSH 0.1.5 删除浏览器侧 api.events.mux/host 事件流，改为 host 转发通道——
-  // 不依赖 DSH 版本间变化的事件 API。
-  // **单槽**（后到覆盖先到）：同一秒来多条只弹最后一条。这是有意的取舍——1 秒内连弹多个系统通知
-  // 本身没有意义（反而更烦），所以不再带 seq / 增量帧队列（改造前的 frames 数组机制已删）。
-  const pushNotifyFrame = (frame: HostNotifyFrame): void => {
-    state.writeSection('notify', frame);
-  };
   // 命令「当前桌宠」（/pet 选择、/chat 使用）：全局单值不分会话；进程内内存，重启回默认第一只
   let activePetId = '';
   // 碎碎念周期调度的「上次生成时刻」（按宠物）：调度拍据此判断到没到点。
@@ -942,7 +927,7 @@ export function apply(ctx: any): void {
               status: 400,
               obj: {
                 error:
-                  'invalid pet config: expected { pets:[{name?,id,size,balanceEnabled,display,position:{corner,marginX,marginY}}] }（display 为 web/desktop/both/none 之一；可选顶层 notificationsEnabled / whisperImageEnabled / chatImageEnabled 布尔；可选宠物布尔 whisperEnabled / fixedEnabled）',
+                  'invalid pet config: expected { pets:[{name?,id,size,balanceEnabled,display,position:{corner,marginX,marginY}}] }（display 为 web/desktop/both/none 之一；可选顶层 whisperImageEnabled / chatImageEnabled 布尔；可选宠物布尔 whisperEnabled / fixedEnabled）',
               },
             };
           }
@@ -1531,41 +1516,6 @@ export function apply(ctx: any): void {
     'dsh-pet: /dsh-pet-7340 asset route',
   );
 
-  // 系统通知：监听 DSH 宿主事件 → 生成通知帧入队（浏览器轮询 /notify 拉取弹 toast）。
-  // 与 work-status 同一 session/event 源，但职责各自独立（通知帧 = 事件 → toast 的一对一映射，
-  // 不做状态聚合）。帧契约与 shared/notify.ts 完全一致，浏览器侧映射零改动。
-  //   事件源：turn/end（完成/失败/截断）、approval/asked（权限申请）、
-  //          tool/call（ask_user_question：用户选择）、agent/error（无回合位置失败，0.1.5 新增）。
-  // 纯监听不调用模型；通知是浏览器网页端能力，桌面模式不消费本队列（不影响任何宠物行为）。
-  ctx.effect(() => {
-    const sessionDispose = ctx.on(
-      'session/event',
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      (session: any, event: any) => {
-        // 会话门（issue #82）：子代理 / 委派会话不发通知——你等的是父对话，不是某一路子代理跑完。
-        // 判据用 header.origin（不是 parentSession，那会把普通 fork 的主对话一起静音），
-        // 判据不可用时放行，绝不把通知整体打哑。详见 notify-events.ts 的 shouldNotifySession。
-        if (!shouldNotifySession(session)) return;
-        const frame = reduceNotifyFrame(event as Parameters<typeof reduceNotifyFrame>[0]);
-        if (frame) pushNotifyFrame(frame);
-      },
-    );
-    // agent/error（agent-loop dispatch.emit）：无回合位置的生成失败；0.1.5 新增，
-    // 旧版无此事件 = 少一条通知（turn/end error 分支已覆盖大部分失败场景），不报错。
-    // **这道门管不到它**：载荷只有 { turn, step, error }，不带会话标识，无从判定来源。
-    const errorDispose = ctx.on(
-      'agent/error',
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      (payload: any) => {
-        pushNotifyFrame(agentErrorFrame(payload?.error));
-      },
-    );
-    return () => {
-      sessionDispose();
-      errorDispose();
-    };
-  }, 'dsh-pet: notify frames');
-
   // /balance 斜杠命令：触发一次余额刷新（写 S → 前端 1s 轮询看到后弹气泡）。
   // fire-and-forget：回执不等外部 API（查询可能要几秒），立刻回；结果一律从 S 看
   // （成功播档位动画 + 余额气泡；服务商不支持 / 缺凭证 / 抓取失败则弹文字说明气泡，绝不静默）。
@@ -1739,10 +1689,6 @@ export function apply(ctx: any): void {
       }),
     'dsh-pet: /chat command',
   );
-
-  // 系统通知的宿主监听已在上方注册（notify frames effect）：host 监听 session/event +
-  // agent/error 生成通知帧入队，浏览器轮询 /notify 拉取弹 toast（DSH 0.1.5 删除了浏览器侧
-  // api.events.mux/host 事件流，通知与宠物一样改走 host 通道，两端行为一致）。
 
   // 随插件生命周期清理：桌面 Helper 回收（异步下载完成后不再拉起）
   ctx.effect(() => () => {

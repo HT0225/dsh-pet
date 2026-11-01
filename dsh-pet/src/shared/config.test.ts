@@ -135,19 +135,15 @@ describe('flattenConfigPets —— 成品 → 渲染列表的唯一填充点', (
       /force === true \? '\?force=1'/.test(clientSettings),
       'force 必须严格比较 true（真值判断会让任何实参都开启强行覆盖）',
     );
-    // ⑦ 系统通知开关必须与其余三个全局开关**同构**：只改本地状态、随「保存」写入。
-    //    它曾经是唯一即时写盘的开关（toggleNotify 里直接 PUT /config），而 PUT /config 会让宿主
-    //    重启桌面 Helper（全部桌面宠物窗口重建：拖拽落点清空、宠物跳回配置角落）——于是
-    //    "改个通知开关，桌面被重置"，与其它开关行为不一致（真实反馈）。写盘只允许出现在 save() 里。
-    const toggle = /const toggleNotify = async[\s\S]*?\n {4}\};/.exec(clientSettings);
-    assert.ok(toggle, '设置页必须有 toggleNotify（系统通知开关）');
+    // ⑦ 系统通知已整体移除（脱离 DSH 的精简）：DSH 会话事件是它唯一的数据源，独立模式无会话，
+    //    它永远不触发。守卫它的**残留**不得复活——源码里再出现就是删漏了。
     assert.ok(
-      !/fetch\(|method: 'PUT'/.test(toggle[0]),
-      '系统通知开关不得即时写盘：切换只改本地状态，随「保存」写入（否则会重启桌面 Helper）',
+      !/notifyFromFrame|initNotify|reduceNotifyFrame|notificationsEnabled/.test(clientSettings),
+      '设置页不得残留系统通知代码（notifyFromFrame / initNotify / notificationsEnabled）',
     );
     assert.ok(
-      /notificationsEnabled: notifyEnabled/.test(clientSettings),
-      '「保存」的请求体必须带上通知开关（否则切了开关点保存也不生效）',
+      !/sections\.notify|writeSection\('notify'/.test(readSource('../client/pet.ts')),
+      '宠物页不得再消费 sections.notify（该 section 已从 S 中移除）',
     );
     // ⑧ 物理参数（设置页「物理」区）必须真的提交：physics 原先**不在白名单**里（只在 existing 里
     //    透传），前端就算把输入框画出来、改了值，写盘时也会被丢弃。守卫两侧：

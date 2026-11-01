@@ -16,7 +16,6 @@
  * 碎碎念/对话的 modelCandidates 取到它 → llm.stream 翻译成 DeepSeek SSE 流（BlockAssembler 兼容）。
  * credentials.resolve 直接从环境变量 DEEPSEEK_API_KEY 给 key（与 Hermes 同一份）。
  * 仍不接入的：工作状态联动（依赖 DSH 会话事件，独立模式没有会话，状态保持空闲）。
- * 系统通知已按需求移除呈现（独立模式本无会话事件可订阅，notify 分支永远不会触发）。
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
 

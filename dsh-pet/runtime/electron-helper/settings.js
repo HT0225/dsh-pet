@@ -202,7 +202,6 @@ function deriveDraft() {
   draft = {
     pets: [...mainPets, ...filePetsList],
     globals: {
-      notificationsEnabled: main.notificationsEnabled === true,
       whisperImageEnabled: main.whisperImageEnabled === true,
       chatImageEnabled: main.chatImageEnabled === true,
       confineToScreen: main.confineToScreen === true,

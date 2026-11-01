@@ -13,7 +13,6 @@
  */
 import { PET_DISPLAYS } from '../shared/config';
 import { DEFAULT_PHYSICS } from '../shared/physics';
-import { NOTIFY_ICONS, reloadNotifications, requestNotificationPermission } from './notify';
 import type { Corner, ModelSelection, Pet, PetDisplay, PhysicsParams } from '../shared/types';
 import type { ChangeEvent, Dispatch, FunctionComponent, SetStateAction } from 'react';
 import type * as ReactNS from 'react';
@@ -256,8 +255,6 @@ export const zh = {
   busy: '保存中…',
   extraPetsHint:
     '另 {n} 只额外宠物由 pet/ 目录文件定义（<名>-config.json + <名>-animation/ + <名>-memes/），它们不在此列表——改文件后浏览器刷新页面、桌面端右键「重载配置」即可生效。',
-  notifyToggle: '系统通知',
-  notifyToggleHint: '对话完成 / 生成失败 / 权限申请 / 用户选择，在窗口失焦时弹出系统级通知（桌面右下角）。',
   whisperImageToggle: '碎碎念配图',
   whisperImageToggleHint:
     '碎碎念时从表情包池随机抽一张，连同那句话一起显示（图片映射在配置文件顶层 memes）。token：碎碎念本来就每次生成都要调一次模型，配图只是把抽中那张的名称+描述（约 100 字符 / ≈60 token）加进同一次请求，增量可忽略。',
@@ -307,13 +304,6 @@ export const zh = {
   chatImageLimitHint:
     '对话时发给模型的表情包清单最多几张（「前 N 张」= 配置里写在前面的那 N 条，想让哪几张优先被发出去就把顺序往前挪）。整张清单是每条消息都要附的，token 随张数线性增长——张数一多就是纯烧钱，限制成前 N 张，模型只从这几张里挑。0 = 不限制（全部发）。内置默认 10。全局默认，所有宠物共用（pet pack 可在自己种类文件里覆盖）。只影响对话选图：碎碎念只带抽中的那一张。',
   invalidChatImageLimit: '请检查对话配图张数上限：需为 ≥ 0 的数字（0 = 不限制）。',
-  notifyTest: '测试弹窗',
-  notifyTestOk: '测试通知已发送，请查看桌面右下角。',
-  notifyDenyUnsupported: '当前环境不支持系统通知（浏览器无 Notification API）。',
-  notifyDenyBlocked: '通知权限已被浏览器标记为「阻止」。',
-  notifyDenyRejected: '你在权限询问弹窗中选择了「阻止」。',
-  notifyDenyError: '申请权限时出错',
-  notifyGuide: '引导：点击地址栏左侧 🔒/ⓘ →「网站设置」→「通知」→ 改为「允许」，刷新页面后重试。',
   storageTitle: '卸载与存储',
   storageHint: '插件在本机落下的全部位置。删缓存不影响使用（会自动重下/重建）；删「插件用户数据」会丢配置与对话记忆。',
   'storage.userData':
@@ -408,9 +398,6 @@ export const en = {
   busy: 'Saving…',
   extraPetsHint:
     '{n} extra pet(s) are file-defined in the pet/ directory (<name>-config.json + <name>-animation/ + <name>-memes/). They are not in this list — after editing the files, refresh the page (browser) or right-click a desktop pet → "Reload config".',
-  notifyToggle: 'System notifications',
-  notifyToggleHint:
-    'OS-level toasts (bottom-right of the desktop) for conversation completion, failures, permission requests, and questions — only while this window is unfocused.',
   whisperImageToggle: 'Whisper images',
   whisperImageToggleHint:
     'Attach one random meme from the pool to each whisper line (image mapping lives in the top-level `memes` config field). Tokens: a whisper already calls the model every cycle, so the image only appends the name + description of that one meme (~100 chars / ~60 tokens) to the same request — negligible.',
@@ -466,14 +453,6 @@ export const en = {
   chatImageLimitHint:
     'How many memes at most are listed to the model during chat ("first N" = the first N you wrote in the config, so move the ones you want sent to the front). That whole list is attached to every message and tokens grow linearly with the count, so a long list is pure burn; capping it to the first N makes the model pick only among those. 0 = no limit (send everything). Built-in default 10. Global default, shared by every pet (a pet pack may override it in its own kind file). Chat only — a whisper carries just the one meme it drew.',
   invalidChatImageLimit: 'Check the chat image limit: it must be a number ≥ 0 (0 = no limit).',
-  notifyTest: 'Test notification',
-  notifyTestOk: 'Test notification sent — check the bottom-right of your desktop.',
-  notifyDenyUnsupported: 'System notifications are not supported in this environment (no Notification API).',
-  notifyDenyBlocked: 'Notification permission is blocked by the browser.',
-  notifyDenyRejected: 'You chose "Block" in the permission prompt.',
-  notifyDenyError: 'Failed to request permission',
-  notifyGuide:
-    'Guide: click the 🔒/ⓘ icon next to the address bar → Site settings → Notifications → set to "Allow", then refresh and retry.',
   storageTitle: 'Uninstall & storage',
   storageHint:
     'Every location this plugin writes to. Deleting cache folders is harmless (they re-download / rebuild); deleting "plugin user data" loses your config and chat memory.',
@@ -930,12 +909,6 @@ export function makePetConfigSection(rt: {
         .catch(() => console.warn('[dsh-pet] 读取配置文件路径失败'));
     }, []);
 
-    // 系统通知总开关（全局：写用户级配置 main-config.jsonc 的 notificationsEnabled）。
-    // 与其余三个全局开关**完全同构**：切换只改本地 UI 状态，随「保存」一起整包写入。
-    // 为什么不做即时写入：PUT /config 会触发宿主重启桌面 Helper（全部桌面宠物窗口重建——
-    // 拖拽落点清空、宠物跳回配置角落），于是"改个通知开关，桌面被重置"，与其它开关行为不一致。
-    // 引擎重读放在 save() 成功之后（reloadNotifications）：保存后即时生效，无需刷新页面。
-    const [notifyEnabled, setNotifyEnabled] = useState(true);
     // 表情包配图开关（全局：写用户级配置；与「保存」一起提交，不做即时写入）
     const [whisperImage, setWhisperImage] = useState(false);
     const [chatImage, setChatImage] = useState(false);
@@ -961,8 +934,6 @@ export function makePetConfigSection(rt: {
     // null = 还没拉到（下拉框只剩「跟随当前对话」）；拉失败置 catalogErr 显示一行提示。
     const [catalog, setCatalog] = useState<ModelCatalogGroup[] | null>(null);
     const [catalogErr, setCatalogErr] = useState(false);
-    // 权限申请按钮的反馈（就地显示在按钮旁，与全局保存反馈分离）
-    const [permMsg, setPermMsg] = useState<{ kind: 'ok' | 'err' | ''; text: string }>({ kind: '', text: '' });
     // 首次读取与恢复默认必须更新同一组控件，避免下一次保存回写过期值。
     const applyConfig = useCallback((merged: Record<string, Record<string, unknown>>) => {
       const m = merged.main;
@@ -970,7 +941,6 @@ export function makePetConfigSection(rt: {
       const loadedPets = m.pets as Pet[];
       setPets(loadedPets.map((p) => ({ ...p, position: { ...p.position } })));
       setSelId((id) => (loadedPets.some((p) => p.id === id) ? id : (loadedPets[0]?.id ?? '')));
-      if (typeof m.notificationsEnabled === 'boolean') setNotifyEnabled(m.notificationsEnabled);
       if (typeof m.whisperImageEnabled === 'boolean') setWhisperImage(m.whisperImageEnabled);
       if (typeof m.chatImageEnabled === 'boolean') setChatImage(m.chatImageEnabled);
       if (typeof m.confineToScreen === 'boolean') setConfineScreen(m.confineToScreen);
@@ -1034,46 +1004,6 @@ export function makePetConfigSection(rt: {
         alive = false;
       };
     }, []);
-
-    // 切换系统通知：与配图/抛掷锁定开关同构——只改本地状态（开启时顺带借这次用户手势申请权限），
-    // 配置在点「保存」时整包写入；保存成功后由 save() 调 reloadNotifications() 让引擎即时重读。
-    const toggleNotify = async (v: boolean) => {
-      setNotifyEnabled(v);
-      // 开启时借用户手势申请系统通知权限（无手势的自动申请可能被浏览器静默压制）
-      if (v) await requestNotificationPermission();
-    };
-
-    /**
-     * 「测试弹窗」按钮：发一条测试系统通知，验证整条链路通不通。
-     *
-     * 顺带承担申请权限的职责——没授权时先申请（借这次用户手势，无手势的自动申请可能被浏览器
-     * 静默压制），授权成功再发测试通知。所以这一个按钮同时是「拿权限」和「验链路」的入口，
-     * 不需要再单独摆一个「获取权限」按钮。
-     */
-    const testNotification = async () => {
-      setPermMsg({ kind: '', text: '' });
-      const r = await requestNotificationPermission();
-      if (!r.ok) {
-        // 红字：失败理由 + 引导（unsupported 无引导，改环境才有意义）
-        const reason =
-          r.reason === 'unsupported'
-            ? t('notifyDenyUnsupported')
-            : r.reason === 'denied'
-              ? t('notifyDenyBlocked')
-              : r.reason === 'rejected'
-                ? t('notifyDenyRejected')
-                : t('notifyDenyError') + (r.message ? '：' + r.message : '');
-        setPermMsg({ kind: 'err', text: reason + (r.reason === 'unsupported' ? '' : ' ' + t('notifyGuide')) });
-        return;
-      }
-      try {
-        // 成功即发一条测试通知验证链路（绕过聚焦门，直接确认）
-        new Notification('测试通知', { body: '【dsh-pet】系统通知已就绪。', icon: NOTIFY_ICONS.test });
-      } catch {
-        /* 个别环境构造失败：仍按已授权提示 */
-      }
-      setPermMsg({ kind: 'ok', text: t('notifyTestOk') });
-    };
 
     // 当前选中的宠物对象（表单数据源）；selId 由 add/remove/sync 同步维护，列表非空时恒有效
     const cur = pets.find((p) => p.id === selId) ?? null;
@@ -1147,7 +1077,6 @@ export function makePetConfigSection(rt: {
         // 通知总开关随保存一起写：UI 状态初始来自成品 main 条目（即保留用户手写值，不会静默覆盖）
         const body: Record<string, unknown> = {
           pets: pets,
-          notificationsEnabled: notifyEnabled,
           whisperImageEnabled: whisperImage,
           chatImageEnabled: chatImage,
           confineToScreen: confineScreen,
@@ -1182,7 +1111,6 @@ export function makePetConfigSection(rt: {
         if (!res.ok) throw new Error('HTTP ' + res.status);
         // 同上：PUT 响应即成品聚合，容器据此重新拍平（新增/删除宠物、改大小位置都走这条路）
         petBridge.reload((await res.json()) as Record<string, Record<string, unknown>>);
-        void reloadNotifications(); // 通知引擎重读开关：保存后即时生效，无需刷新页面
         setMsg({ kind: 'ok', text: t('saved') });
       } catch {
         setMsg({ kind: 'err', text: t('loadError') });
@@ -1194,7 +1122,6 @@ export function makePetConfigSection(rt: {
     const sync = () => setDialog({ kind: 'sync' });
 
     const doSync = async () => {
-      setBusy(true);
       setMsg({ kind: '', text: '' });
       try {
         // 同步用户层：POST 把内置默认配置（原文，含注释）整份写入用户配置，响应体同样是成品聚合
@@ -1206,7 +1133,6 @@ export function makePetConfigSection(rt: {
         applyConfig(merged);
         // 同一份成品交给容器拍平：编辑列表（裸实例）与渲染列表（含条目级字段）都由成品派生
         petBridge.reload(merged);
-        void reloadNotifications();
         setMsg({ kind: 'ok', text: t('saved') });
       } catch {
         setMsg({ kind: 'err', text: t('loadError') });
@@ -1498,7 +1424,6 @@ export function makePetConfigSection(rt: {
         // 全局开关卡（需求 4：四个开关一行）。
         // 四个开关行为**一致**：切换只改本地状态，随「保存」整包写入用户级配置——不做即时写入
         // （即时写盘会触发宿主重启桌面 Helper，把全部桌面宠物窗口重建一遍）。系统通知额外在保存后
-        // 由 save() 调 reloadNotifications() 让通知引擎即时重读。
         // 「测试弹窗」按钮不在这里——它是个动作，跟「保存 / 同步」同一行（见下面的操作区）。
         h('div', {
           className: 'dsh-pet-cfg__card',
@@ -1507,7 +1432,6 @@ export function makePetConfigSection(rt: {
             h('div', {
               className: 'dsh-pet-cfg__grid4',
               children: [
-                toggleCell('notifyToggle', notifyEnabled, busy, (v) => void toggleNotify(v)),
                 toggleCell('whisperImageToggle', whisperImage, busy, setWhisperImage),
                 toggleCell('chatImageToggle', chatImage, busy, setChatImage),
                 toggleCell('confineToggle', confineScreen, busy, setConfineScreen, true),
@@ -1600,24 +1524,12 @@ export function makePetConfigSection(rt: {
               className: 'dsh-pet-cfg__btn',
               children: t('sync'),
             }),
-            h('button', {
-              type: 'button',
-              onClick: () => void testNotification(),
-              className: 'dsh-pet-cfg__btn',
-              children: t('notifyTest'),
-            }),
             q(t('syncHint')),
-            // 两个反馈各归各的：msg = 保存/同步结果，permMsg = 测试通知结果
+            // msg = 保存/同步结果
             msg.text
               ? h('span', {
                   className: 'dsh-pet-cfg__msg' + (msg.kind === 'err' ? ' is-err' : ''),
                   children: msg.text,
-                })
-              : null,
-            permMsg.text
-              ? h('span', {
-                  className: 'dsh-pet-cfg__msg' + (permMsg.kind === 'err' ? ' is-err' : ''),
-                  children: permMsg.text,
                 })
               : null,
           ],

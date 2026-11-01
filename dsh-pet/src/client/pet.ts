@@ -29,7 +29,6 @@ import { clampReachableBox } from '../shared/displays';
 // 对话弹窗：与桌面共用同一份组件（数据经 host /chat 读写同一份记忆）
 import { mountChatDialog } from '../shared/chat';
 import { petBridge } from './settings';
-import { notifyFromFrame } from './notify';
 
 /** 容器注册的「立刻拉一拍 /state」钩子：前端动作（右键菜单 / 对话弹窗）完成后调用——
  *  数据只从 S 来（动作端点不回数据），但叫醒一拍就能 0 延迟看到结果，不用等下一个 1s。
@@ -1509,9 +1508,6 @@ export function makePetUI(rt: {
             if (path === 'sections.balance') {
               const hit = readBalance(leaf);
               if (hit) applyBalanceRef.current(hit.state, hit.manual);
-            } else if (path === 'sections.notify') {
-              // 系统通知（单槽：同一秒多条只留最后一条，由 host 决定）→ 弹 toast（内部有开关/聚焦/权限门）
-              notifyFromFrame(leaf.data);
             } else if (path.startsWith('pets.') && path.endsWith('.say')) {
               // 说话叶子：路径形如 pets.<id>.say。宠物 id **允许含点号**，所以按前缀/后缀切片，
               // 绝不 split('.')（那会把 id 切碎、派发给不存在的宠物）。
