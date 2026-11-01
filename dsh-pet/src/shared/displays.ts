@@ -103,3 +103,42 @@ export const regionHoleRatio = (rects: Rect[]): number => {
 /** 把一组矩形整体平移（屏幕坐标 → 视口相对坐标：减去 VIEW 原点） */
 export const translateRects = (rects: Rect[], dx: number, dy: number): Rect[] =>
   rects.map((r) => ({ x: r.x + dx, y: r.y + dy, width: r.width, height: r.height }));
+
+/**
+ * 把**命中区**夹到与视口至少留 minVisible 交集的范围内（上游 a11a9df）。
+ *
+ * 与 clampPointToRegion 的分工：那个夹的是「中心点」，用于屏幕拔插/空洞归位；这个夹的是
+ * 「可点击的那块身体」，用于**拖拽松手提交位置**——只夹提交点、不夹拖拽过程，所以弹弓拉距
+ * 与抛掷力度完全不受影响，正常贴边摆放也不会被拉回。
+ *
+ * 为什么需要：松手时若把屏外坐标原样提交进 customPos，宠物整只会存到视口外，此后右键菜单、
+ * 「回到初始位置」都够不到它 —— 用户表现为"宠物拖没了"。
+ *
+ * @param box    命中区矩形（与视口同坐标系，绝对像素）
+ * @param view   视口矩形（浏览器 = {0,0,innerWidth,innerHeight}）
+ * @param minVisible 两轴各自至少要留在视口内的像素（默认 24，约等于一个可点中的边角）
+ * @returns 夹取后的 box；已在可达范围内时原样返回（同一对象引用，调用方可据此判等跳过写入）
+ */
+export const clampReachableBox = (
+  box: Rect,
+  view: Rect,
+  minVisible = 24,
+): Rect => {
+  const vx0 = view.x;
+  const vy0 = view.y;
+  const vx1 = rectRight(view);
+  const vy1 = rectBottom(view);
+  // 两轴各自允许的区间：box 左缘 ∈ [vx0 - box.width + minVisible, vx1 - minVisible]
+  // 保证 box 与视口交集在 x 轴至少 minVisible（y 轴同理）。
+  // 视口比 minVisible 还窄时区间反向（下界 > 上界）→ 居中摆放，避免 Math.min/max 打架出 NaN。
+  const clampAxis = (start: number, size: number, lo: number, hi: number, min: number): number => {
+    const a = lo - size + min;
+    const b = hi - min;
+    if (a > b) return (lo + hi - size) / 2;
+    return Math.min(Math.max(start, a), b);
+  };
+  const x = clampAxis(box.x, box.width, vx0, vx1, minVisible);
+  const y = clampAxis(box.y, box.height, vy0, vy1, minVisible);
+  if (x === box.x && y === box.y) return box;
+  return { x, y, width: box.width, height: box.height };
+};

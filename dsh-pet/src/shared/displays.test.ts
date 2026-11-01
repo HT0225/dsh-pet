@@ -18,6 +18,7 @@ import assert from 'node:assert/strict';
 import {
   boundingRect,
   clampPointToRegion,
+  clampReachableBox,
   indexAtPoint,
   nearestIndex,
   rectAtPoint,
@@ -462,6 +463,90 @@ describe('planMove —— 负距离走位（上游 86181ce 回归）', () => {
     // 中途始终朝规划方向单调推进（不会先右后左）
     assert.ok(at(0.5) < at(0), '负距离时中途应继续往左');
     assert.ok(at(0.5) > at(1), '且尚未越过终点');
+  });
+});
+
+describe('clampReachableBox —— 拖出视口松手后宠物不再失联（上游 a11a9df）', () => {
+  // 视口 1920×1080，宠物 462×259.875。夹取只发生在"提交位置"这一刻：
+  // 保证命中区与视口在两轴上各至少留 MIN 像素，否则宠物整只会被存到屏外、右键够不到。
+  const VIEW: Rect = { x: 0, y: 0, width: 1920, height: 1080 };
+  const MIN = 24;
+  const box = (x: number, y: number): Rect => ({ x, y, width: SIZE, height: PET_H });
+
+  /** 命中区与视口的交集在两轴上至少 MIN（越界时） */
+  const assertReachable = (r: Rect, label: string) => {
+    const ix = Math.min(r.x + r.width, VIEW.width) - Math.max(r.x, 0);
+    const iy = Math.min(r.y + r.height, VIEW.height) - Math.max(r.y, 0);
+    assert.ok(ix >= MIN - 1e-9, `${label}: x 轴交集 ${ix} 应 ≥ ${MIN}`);
+    assert.ok(iy >= MIN - 1e-9, `${label}: y 轴交集 ${iy} 应 ≥ ${MIN}`);
+  };
+
+  test('未越界 → 原样返回同一个对象引用（调用方可据此跳过写 DOM）', () => {
+    const b = box(200, 200);
+    const r = clampReachableBox(b, VIEW);
+    assert.equal(r, b, '未越界必须返回原对象，避免无谓的 style 写入');
+  });
+
+  test('拖到左上角外 → 两轴都夹回，仍留 MIN 可见', () => {
+    const r = clampReachableBox(box(-500, -500), VIEW);
+    assert.equal(r.x, -SIZE + MIN, `左缘应夹到 ${-SIZE + MIN}`);
+    assert.equal(r.y, -PET_H + MIN, `上缘应夹到 ${-PET_H + MIN}`);
+    assertReachable(r, '左上');
+  });
+
+  test('拖到右下角外 → 两轴都夹回，仍留 MIN 可见', () => {
+    const r = clampReachableBox(box(9999, 9999), VIEW);
+    assert.equal(r.x, VIEW.width - MIN, `左缘应夹到 ${VIEW.width - MIN}`);
+    assert.equal(r.y, VIEW.height - MIN, `上缘应夹到 ${VIEW.height - MIN}`);
+    assertReachable(r, '右下');
+  });
+
+  test('只越一侧 → 另一侧保持原值（不做多余移动）', () => {
+    const r = clampReachableBox(box(-300, 400), VIEW);
+    assert.equal(r.y, 400, '没越界的 y 必须原样保留');
+    assertReachable(r, '只越左');
+  });
+
+  test('四边各夹一次：上/下/左/右都不会把整只推出去', () => {
+    for (const [b, label] of [
+      [box(800, -1000), '上'],
+      [box(800, 5000), '下'],
+      [box(-1000, 400), '左'],
+      [box(5000, 400), '右'],
+    ] as const) {
+      assertReachable(clampReachableBox(b, VIEW), label);
+    }
+  });
+
+  test('宽高保持不缩放（只平移，不改宠物尺寸）', () => {
+    const r = clampReachableBox(box(-500, -500), VIEW);
+    assert.equal(r.width, SIZE, '宽度不得改变');
+    assert.equal(r.height, PET_H, '高度不得改变');
+  });
+
+  test('极窄视口 → 不出 NaN，且盒子完整覆盖视口', () => {
+    const tiny: Rect = { x: 0, y: 0, width: 10, height: 10 };
+    const r = clampReachableBox(box(500, 500), tiny, MIN);
+    assert.ok(Number.isFinite(r.x) && Number.isFinite(r.y), '不得产生 NaN');
+    // 盒子比视口大得多：夹取后应完整盖住这块小视口（交集 = 视口本身）
+    assert.ok(r.x <= 0 && r.x + r.width >= 10, `x 应覆盖视口：left=${r.x}`);
+    assert.ok(r.y <= 0 && r.y + r.height >= 10, `y 应覆盖视口：top=${r.y}`);
+  });
+
+  test('区间真正反向（盒子本身比视口还小）→ 居中摆放，不出 NaN', () => {
+    // 视口 10px、盒子 2px、minVisible 24 → 两轴各留 24 不可能，必须退化为居中
+    const tinyView: Rect = { x: 0, y: 0, width: 10, height: 10 };
+    const smallBox: Rect = { x: 900, y: 900, width: 2, height: 2 };
+    const r = clampReachableBox(smallBox, tinyView, MIN);
+    assert.ok(Number.isFinite(r.x) && Number.isFinite(r.y), '不得产生 NaN');
+    assert.equal(r.x, (0 + 10 - 2) / 2, 'x 应居中');
+    assert.equal(r.y, (0 + 10 - 2) / 2, 'y 应居中');
+    assert.equal(r.width, 2, '尺寸不变');
+  });
+
+  test('自定义 minVisible 生效', () => {
+    const r = clampReachableBox(box(-500, 400), VIEW, 100);
+    assert.equal(r.x, -SIZE + 100, 'minVisible=100 时左缘应夹到 -362');
   });
 });
 

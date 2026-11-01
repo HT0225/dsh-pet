@@ -42,6 +42,8 @@ import {
 } from '../shared/menu';
 // 悬浮提示：与桌面共用同一份样式与摆位判据（替代原先挂在命中层上的原生 title 提示）
 import { TOOLTIP_CLASS, TOOLTIP_CSS, TOOLTIP_GAP_RATIO, tooltipPlacement } from '../shared/tooltip';
+// 拖拽松手的位置夹取：把命中区盒子夹进视口（只夹提交点，不夹拖拽过程）
+import { clampReachableBox } from '../shared/displays';
 // 对话弹窗：与桌面共用同一份组件（数据经 host /chat 读写同一份记忆）
 import { mountChatDialog } from '../shared/chat';
 import { petBridge } from './settings';
@@ -1328,8 +1330,27 @@ export function makePetUI(rt: {
           // 抛掷：飞行期间由 startThrow 的 rAF 直接写 left/top，落定后才提交 customPos
           startThrow(px, py, vel.vx, vel.vy);
         } else {
-          // 原地放下：提交 customPos → React 按 rootStyle（含边界夹取）重排位置
-          setCustomPos({ rx: (px + halfW) / window.innerWidth, ry: (py + halfH) / window.innerHeight });
+          // 原地放下：提交 customPos → rootStyle 按其重排位置。
+          // 夹取的是**命中区盒子**而不是中心点：只夹提交点、不夹拖拽过程，所以弹弓拉距与
+          // 抛掷力度不受影响，正常贴边摆放也不会回弹（上游 a11a9df）。不夹的话拖出视口松手
+          // 会把宠物整只存到屏外，右键菜单与「回到初始位置」都够不到它。
+          const W = window.innerWidth;
+          const H = window.innerHeight;
+          const box = clampReachableBox(
+            { x: px, y: py, width: size, height: (size * 9) / 16 },
+            { x: 0, y: 0, width: W, height: H },
+          );
+          // 夹取后比例可能与上次渲染完全相同 → React 会跳过 style 写入，宠物留在屏外。
+          // 所以这里同时直接写一次 left/top，保证 DOM 立即归位。
+          const rootEl = rootRef.current;
+          if (rootEl) {
+            rootEl.style.left = box.x + 'px';
+            rootEl.style.top = box.y + 'px';
+            rootEl.style.right = 'auto';
+            rootEl.style.bottom = 'auto';
+          }
+          boxPxRef.current = { x: box.x, y: box.y };
+          setCustomPos({ rx: (box.x + halfW) / W, ry: (box.y + halfH) / H });
         }
       }
       // 提示复位：点击/拖拽期间收起的悬浮提示，指针仍在命中区内就恢复——指针捕获期间
