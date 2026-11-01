@@ -146,21 +146,12 @@ describe('balanceBubbleView —— 成功路径（money 为主，windows 保留�
 });
 
 describe('源码守卫 —— 余额不可用不得再出现任何说明气泡', () => {
-  test('浏览器 overlay：不得残留通知判定与 noticeTick', () => {
-    const clientPet = readSource('../client/pet.ts');
-    assert.ok(
-      !/decideBalanceNotice|balanceNoticeTick/.test(clientPet),
-      '不可用已改为静默：不得再残留 decideBalanceNotice / balanceNoticeTick',
-    );
-  });
-
-  test('桌面外壳：不得残留 showBalanceNotice / decideBalanceNotice', () => {
+  test('桌面外壳 / 浏览器页（同一份 runtime）：不得残留通知判定与 noticeTick', () => {
     const events = readSource('../../runtime/electron-helper/events.js');
     const sprite = readSource('../../runtime/electron-helper/sprite.js');
-    assert.ok(!/decideBalanceNotice/.test(events), '桌面轮询不得再调用 decideBalanceNotice');
     assert.ok(
-      !/showBalanceNotice/.test(events) && !/showBalanceNotice/.test(sprite),
-      '桌面不得再有不可用的气泡渲染路径',
+      !/decideBalanceNotice|balanceNoticeTick|showBalanceNotice/.test(events + sprite),
+      '不可用已改为静默：runtime 里不得再残留 decideBalanceNotice / balanceNoticeTick / showBalanceNotice',
     );
   });
 

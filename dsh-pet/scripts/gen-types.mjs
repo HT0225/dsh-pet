@@ -2,10 +2,11 @@
 /**
  * gen-types.mjs —— 用 tsc 声明导出生成 lib/types 下的类型声明（发布门禁 prepack 需要）。
  *
- * tsdown 的 dts 管线与双入口（client/host）不兼容（开启即构建失败），因此声明
- * 由 tsc 单独产出。布局与 package.json exports 的 types 路径一致：
+ * tsdown 的 dts 管线与本项目的构建口径不兼容（开启即构建失败），因此声明由 tsc 单独产出。
+ * 布局与 package.json exports 的 types 路径一致：
  *   lib/types/index.d.ts          （宿主半侧，host 文件整体上移到根）
- *   lib/types/client/index.d.ts   （浏览器半侧）
+ *
+ * 说明：DSH 浏览器半侧（lib/types/client/）随 src/client 一起删除 —— 本包已脱离 DSH 独立运行。
  *
  * 用法：node scripts/gen-types.mjs（npm run types）
  */
@@ -39,7 +40,7 @@ if (tsc.status !== 0) {
   process.exit(tsc.status ?? 1);
 }
 
-// 宿主半侧声明上移到 lib/types/ 根（lib/types/index.d.ts），client 子树保持不变。
+// 宿主半侧声明上移到 lib/types/ 根（lib/types/index.d.ts）
 if (existsSync(HOST_OUT)) {
   for (const name of readdirSync(HOST_OUT)) {
     renameSync(join(HOST_OUT, name), join(TYPES, name));

@@ -1,11 +1,12 @@
 // ESLint 扁平配置（ESLint 9 flat config）
 // 规则基调：js recommended + typescript-eslint recommended（未使用变量/类型相关规则）
-//           + react-hooks 钩子规则（client 半侧是 React 代码）
 // 忽略：构建产物 lib、发布前检查脚本 scripts、素材 assets（类型正确性交给 tsc，
 //       因此 TS 文件关闭 no-undef，避免 window/fetch 等全局误报）
+//
+// 说明：本包已脱离 DSH 独立运行，原 DSH 浏览器半侧（src/client，React 代码）已整体删除，
+// 因此不再需要 react-hooks 插件与对应覆盖块。
 import js from '@eslint/js';
 import tseslint from 'typescript-eslint';
-import reactHooks from 'eslint-plugin-react-hooks';
 
 export default tseslint.config(
   // shell/ = Electron 桌面壳（CommonJS 主进程，独立于本工程的 TS/ESM 口径，有自己的 package.json）
@@ -17,16 +18,6 @@ export default tseslint.config(
     files: ['**/*.ts'],
     rules: {
       'no-undef': 'off',
-    },
-  },
-  {
-    // client 半侧是 React 代码（hooks + 手写 h() 元素）：
-    // rules-of-hooks 强制 hook 调用顺序稳定；exhaustive-deps 提醒 useEffect 依赖遗漏
-    files: ['src/client/**/*.ts'],
-    plugins: { 'react-hooks': reactHooks },
-    rules: {
-      'react-hooks/rules-of-hooks': 'error',
-      'react-hooks/exhaustive-deps': 'warn',
     },
   },
   {
