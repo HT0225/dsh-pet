@@ -837,11 +837,14 @@ function saveBody() {
   return body;
 }
 
-/** 文件宠物/角色项目 → /pet-update 请求体（只含该宠物自己的 size/display/position/assetRoot/人设） */
+/** 文件宠物/角色项目 → /pet-update 请求体（该宠物自己的开关/尺寸/显示/位置/人设） */
 function filePetUpdateBody(pet) {
   return {
     id: pet.id,
     ...(pet.assetRoot && pet.assetRoot !== pet._entry ? { assetRoot: pet.assetRoot } : {}),
+    // 两个 per-pet 功能开关：角色的碎碎念/余额原先改了不生效（路由不认），宿主已补白名单
+    whisperEnabled: !!pet.whisperEnabled,
+    balanceEnabled: !!pet.balanceEnabled,
     // 人设是条目级顶层字段，宿主会写进该角色自己的 config.json（优先于人设.json）
     whisperPrompt: String(pet.persona || ''),
     size: Number(pet.size),

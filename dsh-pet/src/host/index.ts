@@ -1076,6 +1076,8 @@ export function apply(ctx: any): void {
         position?: unknown;
         assetRoot?: unknown;
         whisperPrompt?: unknown;
+        whisperEnabled?: unknown;
+        balanceEnabled?: unknown;
       };
       try {
         input = JSON.parse(body ?? '');
@@ -1096,6 +1098,16 @@ export function apply(ctx: any): void {
           return { kind: 'json', status: 400, obj: { error: 'display 必须是 web/desktop/both/none' } };
         }
         patch.display = input.display;
+      }
+      // 两个 per-pet 功能开关：设置页对文件宠物/角色也画了勾选框，原先它们不在这条路由的
+      // 白名单里 —— 改了勾选点保存会被静默丢弃（角色永远开不了碎碎念/余额）。这里补上。
+      for (const key of ['whisperEnabled', 'balanceEnabled'] as const) {
+        const v = input[key];
+        if (v === undefined) continue;
+        if (typeof v !== 'boolean') {
+          return { kind: 'json', status: 400, obj: { error: key + ' 必须是布尔值' } };
+        }
+        patch[key] = v;
       }
       if (input.position !== undefined) {
         const pos = input.position as Record<string, unknown>;
