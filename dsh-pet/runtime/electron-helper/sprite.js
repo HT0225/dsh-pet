@@ -118,7 +118,6 @@ class PetSprite {
     this.tipOn = false;
     this.tipCursor = null;
     this.balanceView = null;
-    this.balanceWrap = false; // true = 当前余额气泡是不可用的「文字说明」（多行，需换行变体）
     this.prevTick = 0;
     // 说话（碎碎念 / 命令气泡 / 对话回复三合一）：文本/配图由容器统一轮询 /state 后经
     // showWhisper 送进来，本精灵不再自己轮询（改造前的 whisperLoopTimer / broadcastLoopTimer 已删）
@@ -1540,7 +1539,7 @@ class PetSprite {
   }
 
   // 「查看余额」菜单：POST 动作让 host 刷新余额（写进 S），随即**立刻跑一拍 /state** 拿结果展示
-  // （0 延迟，不用等下一个 1s；展示走 showBalanceNow/showBalanceNotice 同一路径）。
+  // （0 延迟，不用等下一个 1s；成功走 showBalanceNow，失败静默）。
   // 注意这里不再直接拉余额：数据只有一个出口（S），菜单只负责"让它刷新"。
   showBalanceFromMenu() {
     if (!this.pet.balanceEnabled) return;
@@ -1638,11 +1637,8 @@ class PetSprite {
     const balanceOn = !!(this.bubbleOn && this.balanceView);
     const slot = whisperOn ? 'whisper' : balanceOn ? 'balance' : 'none';
     const whisperImg = slot === 'whisper' ? S.createMemeImage(this.whisperImage, BASE, this.assetRoot) : null;
-    this.bubble.classList.toggle(
-      'is-whisper',
-      // 余额「文字说明」（不可用状态）同样要换行变体：默认 nowrap 会把长文案顶出宠物宽度
-      slot === 'whisper' || (slot === 'balance' && this.balanceWrap),
-    );
+    // 余额气泡恒为单行（nowrap）；不可用的「文字说明」已随精简移除，不再需要换行变体
+    this.bubble.classList.toggle('is-whisper', slot === 'whisper');
     this.bubble.classList.toggle(S.MEME_BUBBLE_CLASS, !!whisperImg);
     if (slot === 'none') {
       // 都没有可显示的内容：隐藏（不占位，也就不会挡住任何一层）

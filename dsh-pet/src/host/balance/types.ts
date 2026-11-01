@@ -10,25 +10,20 @@
 
 /**
  * 凭证来源。
- * - `ref`：DSH credentialRef 名（如 `OPENCODE_GO_API_KEY`）—— 由调用方经 `ctx.credentials.resolve`
- *   解析后注入，插件自己不读凭证存储；
- * - `none`：该路由**没有** API Key（账号路由）。凭证是 DSH 账号服务持有的授权记录，只能经服务
- *   查询，见 ./providers/deepseek-account.ts。
+ * - `ref`：DSH credentialRef 名（如 `DEEPSEEK_API_KEY`）—— 由调用方经 `ctx.credentials.resolve`
+ *   解析后注入，插件自己不读凭证存储。
  */
-export type CredentialSpec = { mode: 'ref'; ref: string } | { mode: 'none' };
+export type CredentialSpec = { mode: 'ref'; ref: string };
 
 /**
  * 取数上下文：所有服务商的 `fetch` 收到的都是**同一个**形状，各取所需。
- * - `key`：已解析的 API Key（`credential.mode === 'ref'` 时保证非空）；`mode === 'none'` 时为空串；
- * - `resolveAccount`：账号余额查询；只有账号路由会读它，其余路由忽略。
+ * - `key`：已解析的 API Key（保证非空）。
  */
 export interface BalanceFetchContext {
   /** 命中的 provider id（原样回填进结果，展示层据此区分服务商） */
   provider: string;
-  /** 已解析的 API Key；`credential.mode === 'none'` 的路由为空串（它不读这个字段） */
+  /** 已解析的 API Key */
   key: string;
-  /** 账号余额查询（调用方注入 ctx.deepseekAccount.getBalance）；仅 `mode === 'none'` 使用 */
-  resolveAccount?: () => Promise<AccountBalanceSnapshot | null | undefined>;
 }
 
 /**
@@ -65,17 +60,16 @@ export type PricingTier = 'peak' | 'idle';
 // ---------- 两种形态的数据 ----------
 
 /**
- * 三窗口用量（`shape: 'windows'`）。opencode 与 commandcode 共用同一个形状，展示层因而共用同一套
- * 「取最紧迫窗口」逻辑。
+ * 三窗口用量（`shape: 'windows'`）。展示层按「取最紧迫窗口」逻辑消费。
+ * 精简后只剩 DeepSeek money 形态，本结构**保留为展示层契约**（历史数据/未来复用），
+ * 当前没有 provider 产出它。
  *
  * 字段语义：
  * - `monthly` **必有**（月度窗口是这份数据的底线）；`rolling`（滚动窗）/`weekly` 可缺省 ——
- *   缺省 = 该服务商没有这个窗口，**不是 0**。各服务商自己可以更严（如 opencode 在 provider 侧
- *   就要求三窗齐全），但展示层的底线只有月度；
+ *   缺省 = 该服务商没有这个窗口，**不是 0**；
  * - `*CapUsd` 为窗口满额度（USD）。三个都给得出时才按「剩余额度最少」做绝对口径比较，
  *   否则退化为「已用百分比最大」的相对口径；
- * - `rollingLabel` 为滚动窗的展示名（缺省 `5h`）。滚动窗时长是**服务商自己的业务事实**
- *   （opencode 与 commandcode 都是 5 小时），故由数据带出，展示层不写死；
+ * - `rollingLabel` 为滚动窗的展示名（缺省 `5h`）；
  * - `*ResetsAt` 缺省按「已重置」处理。
  */
 export interface WindowsUsage {
@@ -92,7 +86,7 @@ export interface WindowsUsage {
 }
 
 /**
- * 账户金额（`shape: 'money'`）。DeepSeek 官方路由与 DSH 账号路由**同构**，展示层共用同一套气泡。
+ * 账户金额（`shape: 'money'`）。当前唯一的形态（DeepSeek 官方路由）。
  *
  * - `total` / `granted` / `toppedUp`：金额字符串，与接口一致（不做换算、不重算）；
  * - `fullBalance`：**档位基准**（同 currency 单位）—— 余额 ≥ 该值视为未消耗，据此把余额折算成
@@ -108,19 +102,6 @@ export interface MoneyBalance {
   toppedUp: string;
   fullBalance?: string;
   tier?: PricingTier;
-}
-
-/**
- * DSH 账号服务的余额快照（`ctx.deepseekAccount.getBalance()` 的返回，只取用到的字段）。
- * 与 `dsh-deepseek-account` 的 `AccountDetails['balance']` 同构：`ready` 带两个钱包数组，
- * `failed` 是"查过但失败"（与"没登录"的 null 不同）。
- */
-export interface AccountBalanceSnapshot {
-  status: 'ready' | 'failed';
-  /** 充值钱包（normal_wallets），金额是保留服务端精度的十进制字符串 */
-  value?: readonly { currency?: unknown; balance?: unknown }[];
-  /** 赠送钱包（bonus_wallets） */
-  bonusWallets?: readonly { currency?: unknown; balance?: unknown }[];
 }
 
 // ---------- 路由结果 ----------

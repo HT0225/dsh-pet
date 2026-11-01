@@ -1,17 +1,15 @@
 /**
- * 余额「不可用」路径的契约测试：**必须有可见反馈**，且两端（浏览器 overlay / 桌面外壳）只走一份判定。
+ * 余额展示契约测试：**成功路径必须出可读气泡，不可用路径必须静默**。
  *
- * 背景：`/dsh-pet-7340/balance` 对未登记的服务商返回 `{ ok:false, reason:'unsupported' }`（HTTP 200），
- * 客户端原本在渲染处硬性要求 `balance.ok`，且气泡只由「拉取成功」的 tick 驱动——于是未登记的服务商
- * **页面上完全没有任何反应**：不播动画、不弹气泡、连 console 都特意不打。
- * 现在改为：不可用时弹「文字说明」气泡；弹不弹由 src/shared 的 decideBalanceNotice 统一判定
- * （显式请求必弹；自动轮询仅在原因变化时弹一次），两端各自只负责把行数据画出来。
+ * 背景（精简后）：余额只保留 DeepSeek 官方一家。用户在需求里明确说了「不要出现无法获取
+ * 额度的情况」——所以 `{ ok:false }` 一律**不呈现**：不弹说明气泡、不播动画，只由 host
+ * 把原因写进 S 供排障。这与精简前的行为（弹「当前服务商暂不支持余额查询」）相反，本文件
+ * 把新口径钉住，防止有人把说明气泡加回来。
  *
- * 本文件把四件事钉住：
- *   ① 不可用状态的文案（含 provider/凭证名，且不留空行、不出现双重「缺少凭证」前缀）；
- *   ② 弹窗判定（显式 vs 自动、原因变化、ok 状态清零）；
- *   ③ commandcode 的三窗口（cap 参与「最紧迫窗口」判定、无窗口限制时不补 0）与 opencode 同一套口径；
- *   ④ 源码级守卫——客户端渲染不得再要求 balance.ok（有 React/DOM 依赖，只能读源码断言）。
+ * 本文件钉住三件事：
+ *   ① 不可用 → 空数组（= 没有气泡可画）；
+ *   ② money / windows 两种成功形态的文案与档位装饰；
+ *   ③ 源码级守卫——客户端与桌面端都不得再出现通知判定路径。
  *
  * 用 Node 内置 test runner（node:test），不引入任何 npm 依赖。
  */
@@ -23,7 +21,6 @@ import { fileURLToPath } from 'node:url';
 import {
   balanceBubbleView,
   balancePercent,
-  decideBalanceNotice,
   toBalanceState,
   urgentWindow,
   type BalanceState,
@@ -33,67 +30,46 @@ import {
 /** 包内文件源码（守卫用；相对 src/shared/ 解析） */
 const readSource = (rel: string): string => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
 
-/** 一次「自动轮询」后存档的提示 key（等价于调用方存下的 lastKey） */
-const rememberedKey = (state: BalanceState): string | null => decideBalanceNotice(state, null, false).key;
-
 const unsupported: BalanceState = { provider: 'unregistered-provider', ok: false, reason: 'unsupported' };
 
-describe('balanceBubbleView —— 不可用状态必须给出可读的文字说明', () => {
-  test('unsupported：报出「不支持」+ 当前服务商 id（便于自查到底是谁）', () => {
-    assert.deepEqual(balanceBubbleView(unsupported), [
-      { role: 'error', text: '当前服务商暂不支持余额查询' },
-      { role: 'sub', text: '当前服务商：unregistered-provider' },
-    ]);
+describe('balanceBubbleView —— 不可用状态必须静默（不出任何气泡）', () => {
+  test('unsupported → 空数组（不弹「不支持余额查询」）', () => {
+    assert.deepEqual(balanceBubbleView(unsupported), []);
   });
 
-  test('credential-missing：host 的 message 已带前缀，不再叠加（无双重「缺少凭证」）', () => {
-    const rows = balanceBubbleView({
-      provider: 'deepseek-official',
-      ok: false,
-      reason: 'credential-missing',
-      message: '缺少凭证 DEEPSEEK_API_KEY',
-    });
-    assert.deepEqual(rows, [
-      { role: 'error', text: '缺少余额查询凭证' },
-      { role: 'sub', text: '缺少凭证 DEEPSEEK_API_KEY' },
-    ]);
-    assert.equal(
-      rows.filter((r) => r.text.includes('缺少凭证')).length,
-      1,
-      '「缺少凭证」只应出现一次（曾经是「缺少凭证：缺少凭证 X」）',
+  test('credential-missing → 空数组（不弹「缺少凭证」）', () => {
+    assert.deepEqual(
+      balanceBubbleView({
+        provider: 'deepseek-official',
+        ok: false,
+        reason: 'credential-missing',
+        message: '缺少凭证 DEEPSEEK_API_KEY',
+      }),
+      [],
     );
   });
 
-  test('fetch-error：主行固定文案 + 次要行为底层错误；message 缺失时不留空行', () => {
+  test('fetch-error → 空数组（不弹「余额查询失败」）', () => {
     assert.deepEqual(
       balanceBubbleView({ provider: 'deepseek-official', ok: false, reason: 'fetch-error', message: 'HTTP 401' }),
-      [
-        { role: 'error', text: '余额查询失败' },
-        { role: 'sub', text: 'HTTP 401' },
-      ],
+      [],
     );
-    assert.deepEqual(balanceBubbleView({ provider: 'deepseek-official', ok: false, reason: 'fetch-error' }), [
-      { role: 'error', text: '余额查询失败' },
-    ]);
+    assert.deepEqual(balanceBubbleView({ provider: 'deepseek-official', ok: false, reason: 'fetch-error' }), []);
   });
 
-  test('成功路径不受影响（opencode 两行 / deepseek 单行含峰谷档位）', () => {
-    // 取三窗口里最紧迫（剩余最少）的那个：weekly 75% 剩余 7.5 USD 最少 → 「周额度已用 75%」
-    const rows = balanceBubbleView({
-      provider: 'opencode-go',
-      ok: true,
-      shape: 'windows',
-      rolling: 10,
-      rollingCapUsd: 12,
-      weekly: 75,
-      weeklyCapUsd: 30,
-      monthly: 20,
-      monthlyCapUsd: 60,
-      rollingLabel: '5h',
-    });
-    assert.equal(rows[0]?.text, '周额度已用 75%');
-    assert.equal(rows[1]?.role, 'sub');
+  test('三种失败原因一律空数组（不留任何可见痕迹）', () => {
+    for (const reason of ['unsupported', 'credential-missing', 'fetch-error'] as const) {
+      assert.deepEqual(
+        balanceBubbleView({ provider: 'deepseek-official', ok: false, reason }),
+        [],
+        `${reason} 必须静默`,
+      );
+    }
+  });
+});
 
+describe('balanceBubbleView —— 成功路径（money 为主，windows 保留为契约）', () => {
+  test('deepseek money：单行含峰谷档位', () => {
     const ds = balanceBubbleView({
       provider: 'deepseek-official',
       ok: true,
@@ -130,35 +106,35 @@ describe('balanceBubbleView —— 不可用状态必须给出可读的文字说
     assert.equal(urgentWindow({ ...base, rollingLabel: '24h' })?.label, '24h', '数据自报的窗口名优先');
   });
 
-  test('deepseek-account 与 deepseek-official 气泡完全同构，只有币种符号按 currency 变', () => {
-    // 官方路由：CNY → ¥（现有行为，逐字不变）
-    const official = balanceBubbleView({
-      provider: 'deepseek-official',
+  test('windows：取三窗口里最紧迫的那个', () => {
+    const rows = balanceBubbleView({
+      provider: 'some-windows',
       ok: true,
-      shape: 'money',
-      total: '8.79',
-      tier: 'idle',
+      shape: 'windows',
+      rolling: 10,
+      rollingCapUsd: 12,
+      weekly: 75,
+      weeklyCapUsd: 30,
+      monthly: 20,
+      monthlyCapUsd: 60,
+      rollingLabel: '5h',
     });
-    // 账号路由：同一 shape、同一结构
-    const account = balanceBubbleView({
-      provider: 'deepseek-account',
+    assert.equal(rows[0]?.text, '周额度已用 75%');
+    assert.equal(rows[1]?.role, 'sub');
+  });
+
+  test('币种符号随 currency 变（CNY → ¥ / USD → $），其余逐字不变', () => {
+    const cny = balanceBubbleView({
+      provider: 'deepseek-official',
       ok: true,
       shape: 'money',
       currency: 'CNY',
       total: '9.99',
       tier: 'idle',
     });
-    assert.deepEqual(
-      account.map((r) => r.role),
-      official.map((r) => r.role),
-      '两端的行结构必须逐位一致',
-    );
-    assert.equal(account[0]?.text, '余额（');
-    assert.equal(account[2]?.text, '）¥9.99');
-
-    // USD 钱包：同一位置换成 $（其余逐字不变）
+    assert.equal(cny[2]?.text, '）¥9.99');
     const usd = balanceBubbleView({
-      provider: 'deepseek-account',
+      provider: 'deepseek-official',
       ok: true,
       shape: 'money',
       currency: 'USD',
@@ -169,67 +145,32 @@ describe('balanceBubbleView —— 不可用状态必须给出可读的文字说
   });
 });
 
-describe('decideBalanceNotice —— 弹不弹文字说明（两端共用同一份判定）', () => {
-  test('ok 状态：不弹，并把 key 清零（下次不可用视为新原因）', () => {
-    assert.deepEqual(
-      decideBalanceNotice(
-        { provider: 'opencode-go', ok: true, shape: 'windows', rolling: 1, weekly: 2, monthly: 3 },
-        'unsupported:unregistered-provider',
-        false,
-      ),
-      { show: false, key: null },
-    );
-  });
-
-  test('自动轮询：首次不可用要弹（lastKey=null），同一原因再来一次不弹', () => {
-    const first = decideBalanceNotice(unsupported, null, false);
-    assert.deepEqual(first, { show: true, key: 'unsupported:unregistered-provider' });
-    assert.equal(decideBalanceNotice(unsupported, first.key, false).show, false, '同一原因不重复打扰');
-  });
-
-  test('自动轮询：原因变化再弹一次；换了另一个未登记的服务商也算变化', () => {
-    assert.equal(decideBalanceNotice(unsupported, 'credential-missing:deepseek-official', false).show, true);
-    assert.equal(
-      decideBalanceNotice(
-        { provider: 'openrouter', ok: false, reason: 'unsupported' },
-        rememberedKey(unsupported),
-        false,
-      ).show,
-      true,
-    );
-  });
-
-  test('显式请求（/balance、桌面「查看余额」）：一律弹，不受去重影响', () => {
-    assert.equal(decideBalanceNotice(unsupported, rememberedKey(unsupported), true).show, true);
-  });
-});
-
-describe('源码守卫 —— 不可用状态不得再被静默丢掉', () => {
-  test('浏览器 overlay：渲染处不许再要求 balance.ok，且由 noticeTick 驱动气泡、判定来自 shared', () => {
+describe('源码守卫 —— 余额不可用不得再出现任何说明气泡', () => {
+  test('浏览器 overlay：不得残留通知判定与 noticeTick', () => {
     const clientPet = readSource('../client/pet.ts');
     assert.ok(
-      !/balance\.ok\s*&&\s*cfg\.balanceEnabled/.test(clientPet),
-      '余额气泡不得再要求 balance.ok：那是「未登记服务商完全没反应」的根因，文字说明走同一个气泡',
+      !/decideBalanceNotice|balanceNoticeTick/.test(clientPet),
+      '不可用已改为静默：不得再残留 decideBalanceNotice / balanceNoticeTick',
     );
-    assert.ok(/balanceNoticeTick/.test(clientPet), '容器必须把「该提示不可用原因」传给各宠物');
-    assert.ok(/decideBalanceNotice/.test(clientPet), '弹窗判定必须来自 src/shared（两端同一份），不得各写一份');
   });
 
-  test('桌面外壳：同一条判定 + 不可用也走气泡渲染（不再只写 console）', () => {
+  test('桌面外壳：不得残留 showBalanceNotice / decideBalanceNotice', () => {
     const events = readSource('../../runtime/electron-helper/events.js');
     const sprite = readSource('../../runtime/electron-helper/sprite.js');
+    assert.ok(!/decideBalanceNotice/.test(events), '桌面轮询不得再调用 decideBalanceNotice');
     assert.ok(
-      /S\.decideBalanceNotice/.test(events),
-      '桌面轮询必须调用同一份判定（shared-core 的 S.decideBalanceNotice）',
+      !/showBalanceNotice/.test(events) && !/showBalanceNotice/.test(sprite),
+      '桌面不得再有不可用的气泡渲染路径',
     );
-    assert.ok(
-      /showBalanceNotice/.test(events) && /showBalanceNotice/.test(sprite),
-      '桌面必须有不可用的气泡渲染路径（showBalanceNotice），不能只 console.error',
-    );
+  });
+
+  test('shared 侧：decideBalanceNotice 已删除', () => {
+    const shared = readSource('./balance.ts');
+    assert.ok(!/decideBalanceNotice/.test(shared), 'shared/balance.ts 不得再导出决定「弹不弹」的函数');
   });
 });
 
-describe('commandcode —— 三窗口用量走与 opencode 同一套展示口径', () => {
+describe('windows 形态 —— 三窗口用量的解析与展示（保留为契约）', () => {
   test('toBalanceState：真实叶子 → 视图（cap 与重置时间一并带过来）', () => {
     const s = toBalanceState({
       ok: true,

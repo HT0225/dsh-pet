@@ -55,7 +55,7 @@ export interface BalanceView {
   weeklyResetsAt?: string;
   monthlyResetsAt?: string;
   /**
-   * 各窗口满额度（USD），由服务商随数据带出（opencode 是业务常量、commandcode 是接口回报）。
+   * 各窗口满额度（USD），由服务商随数据带出（当前无 provider 产出 windows 形态，保留为契约）。
    * 用于「最紧迫窗口」的绝对口径；缺省 → 退化为百分比口径。展示层不再写死任何服务商的额度。
    */
   rollingCapUsd?: number;
@@ -310,88 +310,36 @@ export type BalanceBubbleRow =
   | { role: 'error'; text: string }
   | { role: 'tier'; tier: PricingTier; text: string };
 
-/** 不可用状态的气泡行（显式说明原因，绝不伪造数字）：
- *  - unsupported：服务商未登记查询接口（配置事实，不是故障）→ 报出 provider id，便于自查"当前到底是谁"
- *  - credential-missing：缺凭证 → 次要行放 host 报的凭证名（不含 message 时不留空行）
- *  - fetch-error：抓取失败 → 次要行放底层错误
- * 次要行为空的会被剔除：空 div 在气泡里会白占一行高度。 */
-function unavailableRows(state: BalanceUnavailable): BalanceBubbleRow[] {
-  const rows: BalanceBubbleRow[] =
-    state.reason === 'unsupported'
-      ? [
-          { role: 'error', text: '当前服务商暂不支持余额查询' },
-          { role: 'sub', text: '当前服务商：' + state.provider },
-        ]
-      : state.reason === 'credential-missing'
-        ? [
-            // host 的 message 本身已带「缺少凭证 X」前缀：这里只作次要行原样展示，不再加前缀
-            // （曾经的「缺少凭证：缺少凭证 X」双重前缀）
-            { role: 'error', text: '缺少余额查询凭证' },
-            { role: 'sub', text: state.message ?? '' },
-          ]
-        : [
-            { role: 'error', text: '余额查询失败' },
-            { role: 'sub', text: state.message ?? '' },
-          ];
-  return rows.filter((r) => r.text !== '');
-}
-
 /**
  * 把 BalanceState 渲染成气泡行数据（纯函数，不碰 DOM/React）：
- * - windows：两行 —— 「X额度已用 N%」+ 重置倒计时
  * - money：一行 —— 「余额（峰/谷）¥x.xx」（峰红/谷绿由 role:'tier' 表达）；
  *   服务商没给档位装饰时退化成「余额 ¥x.xx」，不替它编一个峰谷
- * - 无效：显式展示不可用原因（见 unavailableRows），绝不伪造数字
+ * - windows：两行 —— 「X额度已用 N%」+ 重置倒计时（保留为契约，当前无 provider 产出）
+ * - 不可用：**返回空数组 = 不显示气泡**。精简后失败一律静默（用户明确不要「无法获取
+ *   额度」这类打扰），只由 host 把原因写进 S 供排障。
  */
 export function balanceBubbleView(state: BalanceState): BalanceBubbleRow[] {
-  if (state.ok) {
-    if (state.shape !== 'money') {
-      // windows：三窗口中先告急的一个
-      const w = urgentWindow(state);
-      if (w) {
-        const reset = resetInText(w.resetsAt);
-        const rows: BalanceBubbleRow[] = [
-          { role: 'label', text: w.label + '额度已用 ' + Math.round(w.percent) + '%' },
-          { role: 'sub', text: reset ? reset + '重置' : '已重置' },
-        ];
-        return rows;
-      }
-      return [{ role: 'label', text: '额度数据不可用' }];
+  if (!state.ok) return [];
+  if (state.shape !== 'money') {
+    // windows：三窗口中先告急的一个
+    const w = urgentWindow(state);
+    if (w) {
+      const reset = resetInText(w.resetsAt);
+      return [
+        { role: 'label', text: w.label + '额度已用 ' + Math.round(w.percent) + '%' },
+        { role: 'sub', text: reset ? reset + '重置' : '已重置' },
+      ];
     }
-    // money：币种符号由数据带出（CNY → ¥，USD → $）
-    const symbol = state.currency === 'USD' ? '$' : '¥';
-    const amount = symbol + (state.total ?? '-');
-    // 档位装饰（峰/谷）只有提供该计价规则的服务商才有；没有就不加括号那一段
-    if (!state.tier) return [{ role: 'label', text: '余额 ' + amount }];
-    return [
-      { role: 'label', text: '余额（' },
-      { role: 'tier', tier: state.tier, text: state.tier === 'peak' ? '峰' : '谷' },
-      { role: 'label', text: '）' + amount },
-    ];
+    return [{ role: 'label', text: '额度数据不可用' }];
   }
-  return unavailableRows(state);
-}
-
-/** 非 ok 状态「弹不弹文字说明气泡」的判定结果 */
-export interface BalanceNoticeDecision {
-  /** true = 本次应弹气泡（文字说明）；false = 静默（同一原因已提示过，且非显式请求） */
-  show: boolean;
-  /** 本次提示的原因标识（形如 `unsupported:unregistered-provider`；ok 状态为 null）：调用方存下，供下次比较 */
-  key: string | null;
-}
-
-/**
- * 余额不可用时是否弹气泡（浏览器 overlay 与桌面外壳共用同一份判定——两端各写一份必然漂移）：
- * - 显式请求（`/balance` 命令、桌面「查看余额」菜单）：一律弹——用户问了就该有答复，包括"不支持"这件事；
- * - 自动轮询：只在原因（含服务商）**变化**时弹一次（首次检测到也算变化），避免每 30 分钟反复刷同一句话。
- * 判定纯粹基于传入的 lastKey，不持有状态；调用方负责保存返回值里的 key。
- */
-export function decideBalanceNotice(
-  state: BalanceState,
-  lastKey: string | null,
-  explicit: boolean,
-): BalanceNoticeDecision {
-  if (state.ok) return { show: false, key: null };
-  const key = state.reason + ':' + state.provider;
-  return { show: explicit || key !== lastKey, key };
+  // money：币种符号由数据带出（CNY → ¥，USD → $）
+  const symbol = state.currency === 'USD' ? '$' : '¥';
+  const amount = symbol + (state.total ?? '-');
+  // 档位装饰（峰/谷）只有提供该计价规则的服务商才有；没有就不加括号那一段
+  if (!state.tier) return [{ role: 'label', text: '余额 ' + amount }];
+  return [
+    { role: 'label', text: '余额（' },
+    { role: 'tier', tier: state.tier, text: state.tier === 'peak' ? '峰' : '谷' },
+    { role: 'label', text: '）' + amount },
+  ];
 }

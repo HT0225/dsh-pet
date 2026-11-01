@@ -7,7 +7,7 @@
 import { pick, rollKind, pickCategoryAction, pickSlot, isEventAnim } from '../shared/pickers';
 import { planMove } from '../shared/motion';
 import { flattenConfigPets, isWebVisible } from '../shared/config';
-import { balanceEventIndex, balancePercent, decideBalanceNotice, type BalanceState } from '../shared/balance';
+import { balanceEventIndex, balancePercent, type BalanceState } from '../shared/balance';
 // 轮询统一状态 S：前端唯一的数据来源与渲染入口（拉取 / 拍平 / 比对都在 shared，两端同一份）
 import { fetchState, flattenCounters, postAction, readBalance, readSay, readAnim, takeChanged } from '../shared/state';
 import { makeBalanceBubble, makeWhisperBubble } from './bubble';
@@ -128,7 +128,6 @@ export function makePetUI(rt: {
     cfg,
     balance,
     balanceTick,
-    balanceNoticeTick,
     say,
     sayTick,
     animCue,
@@ -138,7 +137,6 @@ export function makePetUI(rt: {
     cfg: RuntimePet;
     balance: BalanceState | null;
     balanceTick: number;
-    balanceNoticeTick: number;
     /** 本宠物的「说一句话」（碎碎念/命令气泡/对话回复三合一；容器从 S 分发下来） */
     say?: { text: string; image?: string; seq: number };
     sayTick: number;
@@ -439,20 +437,9 @@ export function makePetUI(rt: {
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [balanceTick]);
 
-    // 余额不可用（服务商未登记 / 缺凭证 / 抓取失败）：容器判定该提示时递增 balanceNoticeTick
-    // → 本宠物只弹「文字说明」气泡，不播档位动画（非 ok 没有百分比语义，档位动画无从映射）。
-    // 门控与成功路径一致（仅 balanceEnabled 的宠物提示）；显隐/定时与成功路径同一套（10s 自动消失）。
-    const prevNoticeRef = useRef(0);
-    useEffect(() => {
-      if (!cfg.balanceEnabled) return; // 未启用余额功能 -> 该宠物对余额事件完全免疫
-      if (balanceNoticeTick === 0 || balanceNoticeTick === prevNoticeRef.current) return;
-      prevNoticeRef.current = balanceNoticeTick;
-      if (!balance || balance.ok) return;
-      setBubbleOn(true);
-      if (bubbleTimerRef.current !== null) window.clearTimeout(bubbleTimerRef.current);
-      bubbleTimerRef.current = window.setTimeout(() => setBubbleOn(false), BUBBLE_DURATION_MS);
-      // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [balanceNoticeTick]);
+    // 余额不可用（凭证缺失 / 抓取失败 / 服务商不是 DeepSeek）：**静默跳过**。
+    // 用户明确不要「无法获取额度」这类打扰——失败时既不弹气泡也不播动画，等下一次周期
+    // 刷新；成功时自然恢复。原因仍由 host 写进 S（排障看 /state 即可），只是前端不呈现。
 
     // 说话（碎碎念周期 / 命令气泡 / 对话回复**三合一**）：容器统一轮询 /state 后，把属于本宠物的
     // pets.<id>.say 分发下来；seq 变化即播说话动画 + 弹气泡（10s）。
@@ -1397,31 +1384,24 @@ export function makePetUI(rt: {
     // 共享碰撞站场（宠物间碰撞）：每只 PetCard 注册自己的槽位；飞行中的宠物在 startThrow
     // 每帧读数碰撞。纯 ref 同步，不触发 React 重渲染。
     const arenaRef = useRef<{ slots: Record<string, PetCollisionSlot> }>({ slots: {} });
-    // 余额状态（容器统一拉取，PetCard 共享；balanceTick 每次成功拉取递增，驱动事件动画；
-    // balanceNoticeTick 每次「该提示不可用原因」递增，驱动文字说明气泡）
+    // 余额状态（容器统一拉取，PetCard 共享；balanceTick 每次成功拉取递增，驱动事件动画）
     const [balance, setBalance] = useState<BalanceState | null>(null);
     const [balanceTick, setBalanceTick] = useState(0);
-    const [balanceNoticeTick, setBalanceNoticeTick] = useState(0);
-    // 上次已提示的不可用原因（reason:provider）：自动轮询只在原因变化时再弹（判定在 src/shared，两端同一份）
-    const noticeKeyRef = useRef<string | null>(null);
     // 余额结果 → 状态与气泡（周期刷新与手动触发**共用这一条路径**，避免各写一份后漂移）。
     // 存 ref 而非 useCallback：/state 轮询 effect 的依赖数组保持 [ready] 不变，
     // 同时规避引用每次渲染都变化导致的重复建 effect（本文件已有的 ref 同步写法）。
     // explicit：这次写入是不是手动触发的（host 在叶子里标了 manual，见 shared/state 的 readBalance）。
+    // 失败一律**静默**：不弹说明气泡、不播动画，只留一行 console 供排障（用户明确不要
+    // 「无法获取额度」这类打扰）；等下一次周期刷新，成功时自然恢复。
     const applyBalanceRef = useRef<(state: BalanceState, explicit: boolean) => void>(() => {});
     applyBalanceRef.current = (state, explicit) => {
+      void explicit; // 失败不再区分手动/自动，保留形参以维持调用方契约
       setBalance(state);
       if (state.ok) {
         setBalanceTick((t) => t + 1); // 成功：播档位动画 + 弹余额气泡
         return;
       }
-      const { show, key } = decideBalanceNotice(state, noticeKeyRef.current, explicit);
-      noticeKeyRef.current = key;
-      if (show) setBalanceNoticeTick((t) => t + 1); // 弹文字说明气泡（不播动画）
-      // 未登记服务商是配置事实（已由气泡说明），不再刷 console；其余原因照旧显式报错，绝不伪造余额
-      if (state.reason !== 'unsupported') {
-        console.error('[dsh-pet] 余额查询失败 reason=' + state.reason + (state.message ? ' ' + state.message : ''));
-      }
+      console.error('[dsh-pet] 余额查询失败 reason=' + state.reason + (state.message ? ' ' + state.message : ''));
     };
     // 说话（碎碎念 / 命令气泡 / 对话回复三合一）：容器统一轮询 /state 的 pets.<id>.say，
     // 按宠物分发到对应 PetCard（sayRef + sayTick；见下方统一轮询与 PetCard 的 say 分支）。
@@ -1550,7 +1530,6 @@ export function makePetUI(rt: {
             cfg: p as RuntimePet,
             balance,
             balanceTick,
-            balanceNoticeTick,
             say: sayRef.current[p.id],
             sayTick,
             animCue: animCueRef.current[p.id],

@@ -1,27 +1,21 @@
 /**
- * 余额查询（host 半侧）：把「当前服务商」映射到对应的余额/用量接口并抓取。
+ * 余额查询（host 半侧）：抓取 DeepSeek 官方账户金额。
  *
  * 设计：
- * - 数据源按「服务商 provider id」寻址（来源 = agentDefaultModel.currentSelection().provider）；
- * - 只登记**有查询接口**的服务商（公开文档化，或第一方 CLI 正在用的未文档化路由）；一个都没有的
- *   服务商不在此表 → 显式 `unsupported`，由上层决定不显示，绝不静默伪造 0 余额；
- * - **一个服务商 = 一个自包含文件**（见 ./providers/）：接口地址、业务常量、响应解析都在它自己那份，
- *   本文件只留注册表与统一的凭证/失败口径。加一个服务商 = 加一个 provider 文件 + 在下面加一行；
- * - key 由调用方经 DSH 官方 credentialRef 解析后注入（不直接读 .credentials.yaml）；
- * - 例外：DSH 账号路由（`deepseek-account`，免费额度 / 平台登录）**没有** API Key，它的凭证是
- *   账号服务持有的授权记录，由调用方经 `resolveAccount` 注入查询（同样不直接读凭证存储）；
- * - 失败口径统一：provider 只负责成功路径，任何失败一律 `throw`，这里统一落成 `fetch-error`。
+ * - 本项目只展示 **DeepSeek 官方** 余额（`GET https://api.deepseek.com/user/balance`）。
+ *   精简阶段已移除 OpenCode Zen Go / Command Code / DSH 账号路由三个 provider —— 它们的
+ *   额度窗口口径各异、且需要各自的凭证，与「一个纯观赏桌宠」的目标不匹配。
+ * - 只有**成功**才写 S。任何失败（凭证缺失 / 抓取失败 / 服务商不是 deepseek-official）
+ *   都由上层静默跳过，**不再弹「无法获取额度」之类的说明气泡**（用户明确不要这类打扰）。
+ * - key 由调用方经 DSH 官方 credentialRef 解析后注入（不直接读 .credentials.yaml）。
  */
-import { commandCode } from './providers/commandcode';
-import { deepseekAccount } from './providers/deepseek-account';
 import { deepseekOfficial } from './providers/deepseek-official';
-import { opencodeGo } from './providers/opencode-go';
-import type { AccountBalanceSnapshot, BalanceProvider, BalanceResult } from './types';
+import type { BalanceProvider, BalanceResult } from './types';
 
-/** 已登记的服务商（登记口径见模块头：只收有接口的，其余 → `unsupported`） */
-export const BALANCE_PROVIDERS: BalanceProvider[] = [opencodeGo, commandCode, deepseekOfficial, deepseekAccount];
+/** 已登记的服务商：只剩 DeepSeek 官方 */
+export const BALANCE_PROVIDERS: BalanceProvider[] = [deepseekOfficial];
 
-/** provider id → 唯一匹配定义；未匹配返回 undefined（= 不支持查询） */
+/** provider id → 唯一匹配定义；未匹配返回 undefined（= 不支持查询，上层静默跳过） */
 export function matchBalanceProvider(provider: string): BalanceProvider | undefined {
   return BALANCE_PROVIDERS.find((p) => p.ids.includes(provider));
 }
@@ -43,41 +37,28 @@ function failed(
  * 按当前服务商查询余额。
  * @param provider agentDefaultModel.currentSelection().provider
  * @param resolveKey 凭证解析：ref 名 → key（由调用方注入 ctx.credentials.resolve）
- * @param resolveAccount 账号余额查询（由调用方注入 ctx.deepseekAccount.getBalance）；
- *   只被 `deepseek-account` 用到。缺省时该路由报 `credential-missing`（账号服务不在场）
- * @returns 结构化结果：成功 / 不支持 / 缺凭证 / 抓取失败（失败带 message，绝不返回伪造数字）
+ * @returns 结构化结果：成功 / 不支持 / 缺凭证 / 抓取失败（失败带 message，绝不返回伪造数字）。
+ *   调用方只消费 `ok: true`，失败一律静默。
  */
 export async function queryBalance(
   provider: string,
   resolveKey: (ref: string) => Promise<string | undefined>,
-  resolveAccount?: () => Promise<AccountBalanceSnapshot | null | undefined>,
 ): Promise<BalanceResult> {
   const def = matchBalanceProvider(provider);
   if (!def) return failed(provider, 'unsupported');
 
-  // 凭证前置检查放在 try 之外：解析凭证本身抛错属于意外异常，由调用方（refreshBalance）兜底 ——
-  // 与拆分前的口径一致。账号路由没有 API Key，改为判定「账号服务在不在场」。
-  let key = '';
-  if (def.credential.mode === 'ref') {
-    const resolved = await resolveKey(def.credential.ref);
-    if (!resolved) return failed(provider, 'credential-missing', '缺少凭证 ' + def.credential.ref);
-    key = resolved;
-  } else if (!resolveAccount) {
-    return failed(provider, 'credential-missing', '缺少账号服务（' + provider + '）');
-  }
+  const resolved = await resolveKey(def.credential.ref);
+  if (!resolved) return failed(provider, 'credential-missing', '缺少凭证 ' + def.credential.ref);
 
   try {
-    return await def.fetch({ provider, key, resolveAccount });
+    return await def.fetch({ provider, key: resolved });
   } catch (e) {
     return failed(provider, 'fetch-error', e instanceof Error ? e.message : String(e));
   }
 }
 
 // ---- 对外再导出：调用方（宿主与测试）只需要认这一个入口 ----
-export { parseAccountBalance } from './providers/deepseek-account';
-export { parseCommandCode } from './providers/commandcode';
 export type {
-  AccountBalanceSnapshot,
   BalanceFetchContext,
   BalanceProvider,
   BalanceResult,
