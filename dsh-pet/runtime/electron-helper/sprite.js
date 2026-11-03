@@ -906,7 +906,8 @@ class PetSprite {
   // ---- 摸头检测 ----
   /** 头部区域触发的专属动画（冷却10s；拖拽/飞行/菜单/对话中不触发） */
   playHeadPet() {
-    if (this.dragState.active || this.throwRef !== null || this.menuOpen || this.chatOpen) return;
+    // 悬停不是叫醒手势，不应打断睡姿；点击才叫醒。
+    if (this.sleeping || this.dragState.active || this.throwRef !== null || this.menuOpen || this.chatOpen) return;
     const anim = '点击回应-害羞惊讶';
     if (this.animations.clicks.includes(anim)) this.playOnce(anim);
   }

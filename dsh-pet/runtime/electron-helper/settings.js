@@ -46,6 +46,7 @@ const DEFAULT_MENU_ITEMS = [
   { id: 'whisper', label: '碎碎念', visible: true },
   { id: 'chat', label: '对话', visible: true },
   { id: 'mode', label: '模式', visible: true },
+  { id: 'sleep', label: '睡觉', visible: true },
   { id: 'home', label: '回到初始位置', visible: true },
   { id: 'reload', label: '重载配置', visible: true },
   { id: 'animations', label: '动作', visible: true },

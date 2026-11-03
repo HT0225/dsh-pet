@@ -194,7 +194,7 @@ window.addEventListener('resize', () => {
 // S = 睡下 / 叫醒（全部宠物一起），R = 重载配置（等同右键「重载配置」，桌面端才会真重启 Helper）
 window.addEventListener('keydown', (event) => {
   // 带了修饰键的组合交给系统/浏览器（Ctrl+R 刷新、Ctrl+W 关页等，不抢）
-  if (event.ctrlKey || event.metaKey || event.altKey) return;
+  if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
   const el = event.target;
   // 正在输入（对话弹窗、设置页输入框）：不抢按键
   if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) return;
