@@ -87,7 +87,11 @@ ok.push(`${Object.keys(doc.paths).length} 条路径 / ${ops} 个操作`);
 // host 路由是 if (rest === 'x') 链 + scope 分支。rest 可能是两段（config/meta），
 // 所以两边都归一化成「一级段」（config/meta → config）再比对，否则会误报。
 const host = readFileSync(HOST_SRC, 'utf8');
-const implemented = new Set([...host.matchAll(/rest === '([^']+)'/g)].map((m) => m[1].split('/')[0]));
+// 只扫描真正的业务分发器；队列包装器中的名称不代表存在对应路由。
+const dispatchStart = host.indexOf('const dispatchPetRoute =');
+if (dispatchStart < 0) fail.push('找不到业务路由分发器 dispatchPetRoute');
+const routes = dispatchStart < 0 ? '' : host.slice(dispatchStart);
+const implemented = new Set([...routes.matchAll(/rest === '([^']+)'/g)].map((m) => m[1].split('/')[0]));
 for (const s of ['font', 'pic', 'thumb']) implemented.add(s);
 const documented = new Set();
 for (const p of Object.keys(doc.paths)) {
