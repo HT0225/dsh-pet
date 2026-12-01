@@ -58,6 +58,13 @@ export interface Weights {
   move: number;
 }
 
+/** 一套自有睡眠动作：选套后各段的候选仅选择一次；过渡可省略。 */
+export interface SleepSequence {
+  start?: EventSlot;
+  loop: EventSlot;
+  end?: EventSlot;
+}
+
 /** config.jsonc 的 animations 段 */
 export interface Animations {
   idle: string[];
@@ -67,6 +74,8 @@ export interface Animations {
   moves: MovesConfig;
   categories: Category[];
   events: Events;
+  /** 可选套式睡眠；旧 events.sleep 单段池保持原结构。 */
+  sleep?: SleepSequence[];
 }
 
 /** 一只宠物（与 jsonc pets[i] 同形，position 嵌套）。

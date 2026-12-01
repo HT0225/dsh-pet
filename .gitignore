@@ -44,6 +44,10 @@ dsh-pet/runtime/electron-helper/shared-core.js
 .vscode/
 *.swp
 
+# ── 本地运行时数据（配置/角色/记忆/缓存/Electron 运行时，机器相关，不入仓库）──
+#   由 scripts/launch-local.mjs 在首次启动时创建；含用户配置与 API Key，绝不能提交
+data/
+
 # ── 系统文件 ──
 .DS_Store
 Thumbs.db

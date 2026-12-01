@@ -10,9 +10,18 @@
  */
 const { contextBridge, ipcRenderer } = require('electron');
 
+// 固定命令经共享 DOM 分派到页面已有 S 处理器，不依赖原生窗口焦点，
+// 不携带用户正在按住的 Ctrl/Alt，也不要求服务器更新渲染脚本。
+// 仅处理这个固定通道，不向远程页面暴露任意 IPC 或代码执行入口。
+ipcRenderer.on('pet-shell:toggle-sleep', () => {
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', code: 'KeyS' }));
+});
+
 contextBridge.exposeInMainWorld('petShell', {
   setInteractive: (on) => ipcRenderer.send('pet-shell:interactive', !!on),
   saveUrl: (url) => ipcRenderer.invoke('pet-shell:save-url', url),
+  // Only the trusted current pet main frame can open the local diagnostics window.
+  openDiagnostics: () => ipcRenderer.invoke('pet-shell:open-diagnostics'),
   // 互动开关（托盘切换 / 每次页面加载后由主进程推一次）：false = 暂停互动，
   // 页面据此无视鼠标（不弹提示、永不上报接管）；动画漫游不受影响
   onInteractChange: (cb) => ipcRenderer.on('pet-shell:interact-changed', (_e, enabled) => cb(!!enabled)),

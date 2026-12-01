@@ -19,6 +19,7 @@ import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const helperMain = resolve(here, '..', 'runtime', 'electron-helper', 'main.js');
+const dataHome = process.env.DSH_HOME || resolve(here, '..', '..', 'data');
 const defaultConfigUrl =
   process.env.DSH_PET_CONFIG_URL || process.argv[2] || 'http://127.0.0.1:3080/dsh-pet-7340/config';
 
@@ -35,11 +36,7 @@ const electronRel =
 const candidates = [
   process.env.DSH_PET_ELECTRON_PATH,
   process.env.ELECTRON_PATH,
-  join(
-    process.env.DSH_HOME || join(process.env.USERPROFILE || process.env.HOME || '', '.dsh'),
-    'electron',
-    electronRel,
-  ),
+  join(dataHome, 'electron', electronRel),
 ];
 const electron = candidates.find((value) => value && existsSync(value));
 if (!electron) {
@@ -51,6 +48,7 @@ if (!electron) {
 
 const env = {
   ...process.env,
+  DSH_HOME: dataHome,
   DSH_PET_CONFIG_URL: defaultConfigUrl,
   DSH_PET_SCALE: process.env.DSH_PET_SCALE || '1',
   // 开发流也跟随：本脚本退出（含被强杀）后桌宠自己走，不留一个没人管的 helper

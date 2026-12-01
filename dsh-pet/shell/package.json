@@ -1,14 +1,17 @@
 {
   "name": "dsh-pet-shell",
-  "version": "0.3.1",
+  "version": "0.3.3",
   "private": true,
   "description": "dsh-pet 桌宠桌面壳：全屏透明置顶窗加载服务器桌宠页，让宠物活在整个桌面上（点击穿透 + 托盘）",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "dist": "electron-builder --win dir"
+    "dist": "electron-builder --win dir",
+    "dist:candidate": "node build-candidate.cjs"
   },
   "devDependencies": {
+    "@electron/asar": "3.4.1",
+    "archiver": "5.3.2",
     "electron": "^33.2.0",
     "electron-builder": "^25.1.8"
   },
@@ -25,7 +28,12 @@
       "preload.js",
       "setup.html",
       "setup.js",
-      "icon.png"
+      "icon.png",
+      "candidate-runtime.cjs",
+      "diagnostics-runtime.cjs",
+      "diagnostics.html",
+      "diagnostics-preload.js",
+      "diagnostics-window.js"
     ],
     "win": {
       "target": "zip",

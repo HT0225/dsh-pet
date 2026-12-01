@@ -9,7 +9,7 @@
 // ---- 余额事件（每只宠物按 balanceEnabled 门控；档位与气泡内容来自 shared） ----
 PetSprite.prototype.onBalanceTick = function onBalanceTick(state, tick) {
   if (!this.pet.balanceEnabled) return; // 未启用余额功能 -> 该宠物对余额事件完全免疫（与浏览器一致）
-  if (this.sleeping) return; // 睡着：拒绝打扰（不播档位动画、不弹气泡），醒来后自然跟上
+  if (this.isSleepQuiet?.() ?? this.sleeping) return; // 睡眠与醒来过渡均免打扰
   if (tick === 0 || tick === this.prevTick) return;
   this.prevTick = tick;
   this.showBalanceNow(state);
@@ -27,27 +27,12 @@ PetSprite.prototype.onBalanceTick = function onBalanceTick(state, tick) {
 // 碎碎念展示（本宠物）：随机抽 events.whisper 动画 + 弹文本气泡（10s 消失，与余额同一语义）
 // image：host 随机抽定的配图名称（未开配图/池为空则空串，与浏览器端同一契约）
 PetSprite.prototype.showWhisper = function showWhisper(text, image) {
-  if (this.sleeping) return; // 睡着：不播说话动画、不弹气泡（拒绝打扰）
+  if (this.isSleepQuiet?.() ?? this.sleeping) return; // 睡眠与醒来过渡均不显示回复
   const pool = this.animations.events?.whisper;
-  if (!pool || pool.length === 0) {
-    console.error('[dsh-pet] 配置缺少 animations.events.whisper，无法播放碎碎念动画');
-    return;
-  }
-  // 整池随机抽 1 槽（避开当前正播动画，避免连续重复）；槽位若为数组候选再档内随机（与浏览器一致）
-  const name = S.pickSlot(S.pick(pool, this.anim), this.anim);
-  console.log(
-    '[dsh-pet] ' +
-      new Date().toTimeString().slice(0, 8) +
-      ' whisper pet=' +
-      this.pet.id +
-      ' -> [' +
-      name +
-      '] 「' +
-      text +
-      '」' +
-      (image ? ' [' + image + ']' : ''),
-  );
-  this.stopMove();
+  // 动画是可选表现：缺池时保留当前视频与移动，不能吞掉已经生成的回复。
+  const name = pool && pool.length ? S.pickSlot(S.pick(pool, this.anim), this.anim) : null;
+  console.log('[dsh-pet] say presentation=' + (name ? 'animation' : 'bubble-only'));
+  if (name) this.stopMove();
   this.whisperOn = true;
   this.whisperView = S.whisperBubbleView({ ok: true, text, ts: 0 });
   this.whisperImage = typeof image === 'string' ? image : '';
@@ -58,7 +43,7 @@ PetSprite.prototype.showWhisper = function showWhisper(text, image) {
     this.whisperOn = false;
     this.renderBubble();
   }, BUBBLE_DURATION_MS);
-  this.playOnce(name);
+  if (name) this.playOnce(name);
 };
 
 // 余额展示（档位动画 + 气泡）：周期轮询与菜单点播共用同一展示路径，视觉/行为严格一致

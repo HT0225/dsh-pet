@@ -11,6 +11,8 @@
 //    叫醒一拍，让结果 0 延迟可见（见各端实现）。
 // 记忆语义：memory.json 全存不删；host 每次请求只截尾部 chatMemoryRounds 轮进上下文。
 
+import { createCompositionWatch, decideEnter } from './chat-enter';
+
 /** POST /dsh-pet-7340/chat?pet=<id> {text}：只回是否受理（回复走 /state 的 pets.<id>.say） */
 export type ChatSendState =
   | { ok: true }
@@ -207,11 +209,14 @@ export function mountChatDialog(opts: {
         if (!closed) input.focus();
       });
   };
+  const composition = createCompositionWatch();
+  input.addEventListener('compositionstart', () => composition.start());
+  input.addEventListener('compositionend', () => composition.end(performance.now()));
   input.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      doSend();
-    }
+    const action = decideEnter(e, composition, performance.now());
+    if (action === 'ignore') return;
+    e.preventDefault();
+    if (action === 'send') doSend();
   });
 
   input.focus();

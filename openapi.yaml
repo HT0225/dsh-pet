@@ -534,15 +534,106 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /dsh-pet-7340/config/entry:
+    put:
+      tags: [Config]
+      operationId: updateRoleWeights
+      summary: 仅修改指定角色条目的动作权重
+      description: |
+        同一 entry 的所有分身共享权重；不同 entry 独立。只接受 entry 与 animationWeights，
+        不接受任意文件路径、实例或其它配置字段。三个权重为绝对百分比，余量是随机动作，
+        各自0..100且合计不超过100；旧超限配置在未显式编辑时不会被归一化。
+        完整读改写走配置串行队列；从当前磁盘原对象补丁并原子替换，保留 pets、人设与未知高级字段。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [entry, animationWeights]
+              properties:
+                entry:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                  description: 已存在的配置条目名，不是宠物实例id或文件路径。
+                animationWeights:
+                  $ref: "#/components/schemas/EditedAnimationWeights"
+      responses:
+        "200":
+          description: 当前角色条目已保存，其它字段不变。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, entry, animationWeights]
+                properties:
+                  ok: { type: boolean, const: true }
+                  entry: { type: string }
+                  animationWeights:
+                    $ref: "#/components/schemas/EditedAnimationWeights"
+        "400":
+          description: 非法JSON、未知字段、非法entry或权重越界／总和超过100。
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: 配置中没有这个角色条目。
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: 主配置损坏或配置文件是非独立链接；未写入。
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /dsh-pet-7340/config/capabilities:
+    get:
+      tags: [Config]
+      operationId: getRoleCapabilities
+      summary: 配置声明与安全解析后的真实自有WebM清单
+      description: |
+        只盘点各角色配置引用，不扫描未引用文件，不读文件内容或新增SHA哈希。
+        使用实际素材安全解析器而不是media修订图：大于32MiB仍可present，缺SHA不等于缺文件。
+        非main角色缺素材不借main；显式assetRoot=main保留既有明确复用语义。
+        配置快照在队列内取得，扫描在队列外，每8探测让出事件循环。
+        每次最多512探测／2048资产记录／1500ms；忙碌、取消、超限和探测失败标unknown，complete=false。
+        每entry声明最多256名字／2048访问、最多128entry／每entry16素材根；截断不能当作不支持。
+        present只证明解析到可用自有文件，不证明视频解码。missing表示安全解析器未找到可用自有文件。
+      responses:
+        "200":
+          description: 有界清单；unknown与缺失严格区分。
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RoleCapabilitiesInventory"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "500":
+          $ref: "#/components/responses/InternalError"
   /dsh-pet-7340/config/meta:
     get:
       tags:
         - Config
       operationId: getConfigMeta
-      summary: 配置文件路径与存储位置清单
+      summary: 配置路径、存储位置与已核实角色预览
       description: |
-        设置页「高级配置」与「卸载与存储」区块的展示数据源：
-        告诉你配置和各类数据到底落在哪，以及卸载命令该用哪个 profile。
+        设置页的只读元数据：配置路径、存储位置，以及可选的角色待机预览。
+        previews 以 JSON.stringify([entry, pet.id]) 为键；只对已核实归属与存在的素材返回 URL。
+        目录或素材缺失时为 null，不用其他角色的主素材兜底。旧版本可不提供 previews。
+        界面排序属于浏览器独立偏好，不通过此接口或角色配置保存。
+        可选 media 以同源相对 thumb 路径为键，提供内容 SHA256 修订、完整字节数与 MIME。
+        清单为有界部分结果（单文件 32MiB、最多 512 项、每次新增哈希 256MiB、5 秒扫描期限）；
+        繁忙、超限、取消或失败时可以为空，不得据此推断素材已下载到电脑。
+        配置快照在配置队列内取得，媒体扫描在队列外运行，不阻塞旧配置接口。
       responses:
         "200":
           description: 路径清单
@@ -557,6 +648,25 @@ paths:
                   - storage
                   - profile
                 properties:
+                  features:
+                    type: object
+                    description: 旧服务可不提供；未声明entryWeights时前端不得提交角色权重。
+                    properties:
+                      entryWeights: { type: boolean }
+                      roleCapabilities: { type: boolean }
+                  roleWeights:
+                    type: object
+                    description: entry权重来源；extra继承内置而非main用户覆盖。
+                    additionalProperties:
+                      type: object
+                      required: [source, editable]
+                      properties:
+                        source:
+                          {
+                            type: string,
+                            enum: [builtin, main-override, role-override],
+                          }
+                        editable: { type: boolean }
                   user:
                     type: string
                     description: 用户层配置文件绝对路径
@@ -575,6 +685,51 @@ paths:
                     type: string
                     description: |
                       历史安装位置的兼容字段。独立部署通常为空串，不提供 DSH 插件卸载入口。
+                  media:
+                    type: object
+                    description: 可选的有界素材修订清单；键为不含查询参数的同源相对 thumb 路径。不是客户端缓存状态。
+                    additionalProperties:
+                      type: object
+                      required:
+                        - version
+                        - size
+                        - contentType
+                      properties:
+                        version:
+                          type: string
+                          pattern: "^[a-f0-9]{64}$"
+                          description: 真实文件完整内容 SHA256；变化后使用新的 v 查询参数。
+                        size:
+                          type: integer
+                          minimum: 1
+                          maximum: 33554432
+                        contentType:
+                          type: string
+                          enum:
+                            - video/webm
+                            - video/quicktime
+                  previews:
+                    type: object
+                    description: 可选的逐实例预览映射；键为 JSON.stringify([entry, pet.id])，不会修改播放配置。
+                    additionalProperties:
+                      oneOf:
+                        - type: "null"
+                        - type: object
+                          required:
+                            - assetRoot
+                            - name
+                            - url
+                          properties:
+                            assetRoot:
+                              type: string
+                              description: 已验证的素材根，不以实例显示名推断目录。
+                            name:
+                              type: string
+                              description: 所属条目声明且已验证存在的待机视频名，不含扩展名。
+                            url:
+                              type: string
+                              pattern: "^/dsh-pet-7340/thumb/"
+                              description: 同源、只读的真实 WebM 预览地址。
   /dsh-pet-7340/models:
     get:
       tags:
@@ -649,15 +804,18 @@ paths:
       operationId: getAnimation
       summary: 获取宠物动画素材
       description: |-
-        按「是否存在该宠物的独立素材目录 `pet/<petId>-animation/`」决定素材归属：
+        素材根须通过真实归属检查。优先角色项目 `characters/<petId>/animations/`，
+        再兼容独立目录 `pet/<petId>-animation/`；已有独立归属而缺文件时为 404，不借主角色补齐。
+        主素材链仍优先用户 `main-animation/<webm|mov>`，再查包内素材；多实例可显式共享 main。
+        `petId` 是标识符，不是路径片段；非法分隔符/保留字符为 400。
 
-        - **存在**（pet pack 宠物）：只查该目录，查不到即 `404` 显式报错——**绝不混用**别的素材。
-        - **不存在**（所有主配置宠物，包括用户添加的任意多只）：走主素材链——
-          用户目录 `main-animation/<webm|mov>` 优先，其次包内 `assets/<webm|mov>`。
-          与宠物数量无关，多只共用。
-
-        `petId` 是**标识符**（即 `<名>-animation` 里的 `<名>`），不是路径片段：
-        含分隔符 / 保留字符即 `400`，早于任何路径拼接判定。合法名（含中文）照常。
+        可用 meta.media 的 SHA256 作为 v；匹配才回 private,max-age=31536000,immutable。
+        v 错误、重复、空或无法核实时先于条件验证回 409/no-store，不把新内容写入旧版本缓存键。
+        无 v 的可验证视频使用 private,no-cache；超限视频无 v 可 no-store 原生播放。
+        响应含强 ETag、Last-Modified、Accept-Ranges 和 Vary: Cookie。支持 If-None-Match 与
+        If-Modified-Since；If-Range 不匹配或不是强验证器时回完整 200。
+        单段部分 Range 回 206，越界 416；视频完整 0..EOF 范围回 200（便于流式播放后持久缓存）。
+        原地修改或短读会中断响应，防止半文件完成缓存。首次边播仍可能缓冲，客户端缓存不保证永久离线。
       parameters:
         - name: petId
           in: path
@@ -668,12 +826,52 @@ paths:
         - name: file
           in: path
           required: true
-          description: 动画文件名（可含子路径）。**扩展名必须是 `.webm` 或 `.mov`**
+          description: 动画文件名。扩展名必须是 .webm 或 .mov。
           schema:
             type: string
+        - name: v
+          in: query
+          description: 可选的 meta.media 内容 SHA256；必须唯一且匹配当前文件。
+          schema:
+            type: string
+            pattern: "^[a-f0-9]{64}$"
+        - name: Range
+          in: header
+          schema:
+            type: string
+          description: 单段 bytes 范围；完整视频范围可回 200，部分回 206。
+        - name: If-None-Match
+          in: header
+          schema:
+            type: string
+        - name: If-Modified-Since
+          in: header
+          schema:
+            type: string
+        - name: If-Range
+          in: header
+          schema:
+            type: string
+          description: 强 ETag 或可用强日期；否则忽略 Range 回整份 200。
       responses:
         "200":
-          description: 动画文件
+          description: 完整动画文件，包括覆盖完整文件的 Range 请求
+          headers:
+            ETag:
+              schema:
+                type: string
+            Last-Modified:
+              schema:
+                type: string
+            Cache-Control:
+              schema:
+                type: string
+            Vary:
+              schema:
+                type: string
+            Accept-Ranges:
+              schema:
+                type: string
           content:
             video/webm:
               schema:
@@ -683,6 +881,31 @@ paths:
               schema:
                 type: string
                 format: binary
+        "206":
+          description: 单段部分视频；Content-Range 与 Content-Length 对应实际切片。
+          headers:
+            Content-Range:
+              schema:
+                type: string
+          content:
+            video/webm:
+              schema:
+                type: string
+                format: binary
+            video/quicktime:
+              schema:
+                type: string
+                format: binary
+        "304":
+          description: 条件验证命中，无响应体；v 冲突优先回 409。
+        "409":
+          description: v 空、重复、不匹配或无法核实；private,no-store，无响应体。
+        "416":
+          description: Range 越界；Content-Range 为 bytes */完整长度，无响应体。
+          headers:
+            Content-Range:
+              schema:
+                type: string
         "400":
           description: |
             `petId` 含非法字符；或扩展名不是 `.webm`/`.mov`
@@ -953,6 +1176,72 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
   schemas:
+    EditedAnimationWeights:
+      type: object
+      additionalProperties: false
+      required: [idle, turn, move]
+      description: 新编辑的绝对百分比，三者合计必须不超过100，余量为action；不代表类别内部相对权重。
+      properties:
+        idle: { type: number, minimum: 0, maximum: 100 }
+        turn: { type: number, minimum: 0, maximum: 100 }
+        move: { type: number, minimum: 0, maximum: 100 }
+    RoleCapabilitiesInventory:
+      type: object
+      required: [version, scope, complete, budget, entries]
+      properties:
+        version: { type: integer, const: 1 }
+        scope: { type: string, const: configured-assets }
+        complete: { type: boolean }
+        budget:
+          type: object
+          required: [maxProbes, maxRecords, maxDurationMs, probes]
+          properties:
+            maxProbes: { type: integer, const: 512 }
+            maxRecords: { type: integer, const: 2048 }
+            maxDurationMs: { type: integer, const: 1500 }
+            probes: { type: integer, minimum: 0, maximum: 512 }
+        entries:
+          type: object
+          maxProperties: 128
+          additionalProperties:
+            type: object
+            required:
+              [names, counts, configured, truncated, invalidNames, assets]
+            properties:
+              names:
+                type: array
+                maxItems: 256
+                uniqueItems: true
+                items: { type: string }
+              counts:
+                type: object
+                additionalProperties:
+                  { type: integer, minimum: 0, maximum: 256 }
+              configured:
+                type: object
+                description: 仅配置声明，非磁盘或解码成功状态；sayBubble恒true，sleep为sequence/loop/fallback。
+                additionalProperties:
+                  oneOf:
+                    - { type: boolean }
+                    - { type: string }
+              truncated: { type: boolean }
+              invalidNames: { type: integer, minimum: 0 }
+              assets:
+                type: object
+                maxProperties: 16
+                description: 按素材根再按无扩展名动画名称索引；缺省未返回条目同样未知，不能当缺失。
+                additionalProperties:
+                  type: object
+                  maxProperties: 256
+                  additionalProperties:
+                    type: object
+                    required: [state]
+                    properties:
+                      state: { type: string, enum: [present, missing, unknown] }
+                      bytes:
+                        type: integer
+                        minimum: 0
+                        description: present文件的实际字节数，不受媒体SHA/L2单项上限限制。
     OkResponse:
       type: object
       required:

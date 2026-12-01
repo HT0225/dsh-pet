@@ -59,10 +59,22 @@ const leaf = (anim: string): MenuLeaf => ({ label: anim, anim });
 /**
  * 由合并后的 animations 配置推导菜单树 —— 输出 [{ 动作 → [ 分类 → [ 具体动画 ] ] }]：
  * 一级只有一个「动作」分支；二级 = 分类（待机/转向/拖拽/点击回应/移动 + config 随机动作
- * 分类 + 事件档位）；三级 = 具体动画名。空池/空分类自动省略。
+ * 分类 + 事件档位）；三级 = 具体动画名。同名素材只在首次出现的分类展示；空分类自动省略。
+ * 只整理点播目录，不改原播放池（状态兜底、随机权重、事件槽位仍保持原配置）。
  */
 export function buildMenuTree(animations: Animations): MenuNode[] {
   const groups: MenuNode[] = [];
+  // 每次构建一只宠物的菜单时独立去重，不跨宠物共享，也不修改配置数组。
+  const seen = new Set<string>();
+  const addGroup = (label: string, names: string[]) => {
+    const children: MenuLeaf[] = [];
+    for (const name of names) {
+      if (seen.has(name)) continue;
+      seen.add(name);
+      children.push(leaf(name));
+    }
+    if (children.length) groups.push({ label, children });
+  };
   const pools: Array<[string, string[]]> = [
     ['待机', animations.idle],
     ['转向', animations.turn],
@@ -71,12 +83,12 @@ export function buildMenuTree(animations: Animations): MenuNode[] {
     ['移动', animations.moves.actions.map((m) => m.name)],
   ];
   for (const [label, pool] of pools) {
-    if (pool.length) groups.push({ label, children: pool.map(leaf) });
+    addGroup(label, pool);
   }
   // config 随机动作分类（noMirror 分类照样可点播，播放端朝右时强制朝左见 isNoMirrorAnimation）
   const cats = (animations.categories ?? []).filter((c) => c.actions.length > 0);
   for (const c of cats) {
-    groups.push({ label: c.id, children: c.actions.map(leaf) });
+    addGroup(c.id, c.actions);
   }
   // 事件动画：每个事件为一个分类（不来自随机链，点播与代码触发同一池）。
   // 数组槽位（档内随机候选）展平为逐个叶子——所有候选都可右键点播预览。
@@ -88,7 +100,7 @@ export function buildMenuTree(animations: Animations): MenuNode[] {
       if (typeof slot === 'string') names.push(slot);
       else names.push(...slot);
     }
-    if (names.length) groups.push({ label: EVENT_LABELS[key] ?? key, children: names.map(leaf) });
+    addGroup(EVENT_LABELS[key] ?? key, names);
   }
   if (!groups.length) return [];
   return [{ label: '动作', children: groups }];
@@ -110,13 +122,34 @@ export function isNoMirrorAnimation(categories: Category[], anim: string): boole
  */
 export function buildToolItems(
   items: MenuItemConfig[] | undefined,
-  opts: { windowed: boolean; balanceEnabled: boolean; animations: Animations; currentMode?: PetMode },
+  opts: {
+    windowed: boolean;
+    balanceEnabled: boolean;
+    animations: Animations;
+    currentMode?: PetMode;
+    sleeping?: boolean;
+  },
 ): MenuNode[] {
   const out: MenuNode[] = [];
   // 缺省/空数组 → 默认菜单（= 上线前的硬编码清单），配置缺失绝不等于「菜单消失」
   const list = Array.isArray(items) && items.length ? items : DEFAULT_MENU_ITEMS;
+  const sleep = list.find((it) => it?.id === 'sleep');
+  const animations = list.find((it) => it?.id === 'animations');
+  // sleep 配置 ID/文字/显隐继续兼容，但它是动作内的状态操作，不再占顶层。
+  // 旧配置只开 sleep 时，在原位置保留只含睡醒的动作分支，不擅自打开隐藏的素材分类。
+  const actionSlot = animations?.visible === true ? animations : sleep?.visible === true ? sleep : undefined;
+  const tree = animations?.visible === true ? buildMenuTree(opts.animations) : [];
+  const actionChildren: MenuNode[] = [];
+  if (sleep?.visible === true) {
+    actionChildren.push({ label: opts.sleeping ? '叫醒' : sleep.label || '睡觉', action: 'sleep' });
+  }
+  if (tree[0] && 'children' in tree[0]) actionChildren.push(...tree[0].children);
   for (const it of list) {
     if (!it || typeof it !== 'object' || it.visible !== true) continue;
+    if (it === actionSlot && actionChildren.length) {
+      out.push({ label: animations?.label || '动作', children: actionChildren });
+      continue;
+    }
     const label = typeof it.label === 'string' && it.label ? it.label : it.id;
     switch (it.id) {
       case 'site':
@@ -127,11 +160,8 @@ export function buildToolItems(
         break;
       case 'whisper':
       case 'chat':
-      case 'sleep':
       case 'home':
       case 'reload':
-        // sleep = 睡下/叫醒（sprite 自己维护 sleeping 状态，菜单文字由配置给，
-        // 想区分「睡觉 / 起床」就在设置页改文字）
         out.push({ label, action: it.id });
         break;
       case 'mode':
@@ -146,14 +176,9 @@ export function buildToolItems(
           })),
         });
         break;
-      case 'animations': {
-        const tree = buildMenuTree(opts.animations);
-        if (tree.length) {
-          tree[0].label = label;
-          out.push(tree[0]);
-        }
-        break;
-      }
+      case 'sleep':
+      case 'animations':
+        break; // 已合并为同一个动作分支
       default:
         break; // 未知 id：忽略（旧配置含新字段/手改漂移时不让菜单崩）
     }

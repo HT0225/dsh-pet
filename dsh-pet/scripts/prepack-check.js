@@ -87,6 +87,8 @@ const required = [
   'runtime/electron-helper/index.html',
   'runtime/electron-helper/settings.html',
   'runtime/electron-helper/settings.js',
+  'runtime/electron-helper/role-settings.js',
+  'runtime/electron-helper/diagnostics.js',
 ];
 for (const f of required) {
   existsSync(join(ROOT, f)) ? ok(`exists ${f}`) : fail(`missing ${f}`);
@@ -121,6 +123,13 @@ try {
       else if (Array.isArray(slot)) addNames(slot);
     }
   }
+  for (const suite of Array.isArray(a.sleep) ? a.sleep : []) {
+    if (!suite || typeof suite !== 'object' || Array.isArray(suite)) continue;
+    for (const stage of ['start', 'loop', 'end']) {
+      if (typeof suite[stage] === 'string') addNames([suite[stage]]);
+      else addNames(suite[stage]);
+    }
+  }
   const missing = [...referenced].filter((n) => !webmSet.has(n));
   if (missing.length === 0) {
     ok(`animation integrity: ${referenced.size} referenced names all present in assets/webm`);
@@ -153,6 +162,11 @@ else ok('no original masters in assets/');
 
 // ---- 5. 表情包图片必须随包发布（配图功能的素材源）----
 const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
+for (const notice of ['assets/SLEEP-ASSETS-LICENSE.md', 'assets/sleep-assets-manifest.json']) {
+  if (existsSync(join(ROOT, notice)) && Array.isArray(pkg.files) && pkg.files.includes(notice))
+    ok('material notice ships: ' + notice);
+  else fail('material notice must exist and ship alongside sleep WebMs: ' + notice);
+}
 const memesDir = join(ROOT, 'assets', 'memes');
 if (Array.isArray(pkg.files) && pkg.files.includes('assets/memes')) ok('files includes assets/memes');
 else fail('package.json files must include assets/memes (meme images would not ship)');

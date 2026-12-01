@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>当前桌宠缓存与诊断</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        font:
+          14px/1.6 system-ui,
+          sans-serif;
+      }
+      body {
+        margin: 24px;
+      }
+      h1 {
+        font-size: 22px;
+      }
+      p {
+        max-width: 70ch;
+      }
+      .actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+      }
+      button {
+        padding: 8px 14px;
+        font: inherit;
+        cursor: pointer;
+      }
+      button:disabled {
+        cursor: wait;
+        opacity: 0.6;
+      }
+      dl {
+        display: grid;
+        grid-template-columns: minmax(200px, 1fr) 1fr;
+        gap: 5px 18px;
+      }
+      dd {
+        margin: 0;
+        overflow-wrap: anywhere;
+      }
+      pre {
+        padding: 14px;
+        border: 1px solid #8887;
+        border-radius: 8px;
+        overflow: auto;
+        max-height: 360px;
+        white-space: pre-wrap;
+      }
+      #status {
+        min-height: 1.6em;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>当前桌宠缓存与诊断</h1>
+    <p id="scope-note">读取当前桌宠壳页面会话，不是浏览器设置页计数。</p>
+    <p>
+      容量属于当前壳资料目录及站点，命中等计数仅属于当前桌宠页面会话。原因计数是事件次数，不等于素材数。不含系统 HTTP
+      缓存、安装下载缓存或其他客户端。
+    </p>
+    <div class="actions">
+      <button id="refresh" type="button">刷新快照</button>
+      <button id="clear" type="button">清理当前桌宠媒体 L2…</button>
+      <button id="export" type="button">导出脱敏 JSON</button>
+    </div>
+    <p id="status" role="status" aria-live="polite"></p>
+    <dl id="summary"></dl>
+    <details>
+      <summary>脱敏快照（不含 URL、令牌、资料路径或原始日志）</summary>
+      <pre id="snapshot">尚未采样</pre>
+    </details>
+    <script src="diagnostics-window.js"></script>
+  </body>
+</html>

@@ -7,6 +7,9 @@
  */
 'use strict';
 
+// 单位力度下的估算手势速度：普通拖放与明确甩动分开，配置力度只影响甩出后的物理初速。
+const PLACE_FLING_SPEED = 1600;
+
 /** 跟随鼠标的基础行走速度（视口 CSS px/s，按宠物尺寸相对 PET_REF_WIDTH 缩放）。
  *  取值依据：漫游走动是「动画驱动」的慢速（约 40~200px/s），跟随需要跟得上光标移动、
  *  又不能快到像瞬移——1500px 的屏宽约 3s 走完一个来回，肉眼是"小跑"而不是滑行。 */
@@ -67,7 +70,9 @@ class PetSprite {
     this.assetBase = BASE + '/thumb/' + encodeURIComponent(this.assetRoot) + '/';
     this.front = 0; // 0 = A, 1 = B
     this.pending = null;
+    this.cancelLoad = null;
     this.gen = 0;
+    this.frontPlayback = null; // 实际前台身份与换源请求代际分开，失败回退不丢循环恢复权。
     this.anim = this.animations.idle[0] ?? '';
     this.once = true;
     this.facing = 'left';
@@ -121,8 +126,10 @@ class PetSprite {
     this.prevTick = 0;
     // 睡觉状态（右键「睡觉」/ 页面按 S 触发）：睡着时随机链停在睡觉动画、漫游与跟随停摆、
     // 碎碎念与余额事件一律不播（拒绝打扰），点一下叫醒。会话内状态，不落盘。
-    this.sleeping = false;
+    this.sleepState = S.createSleepState();
+    this.sleeping = false; // starting/looping 的意图；ending=false，允许 S 取消醒来过渡重新睡。
     this.sleepAnim = null;
+    this.activeSleepTicket = null;
     this.sleepBubbleTimer = null;
     // 说话（碎碎念 / 命令气泡 / 对话回复三合一）：文本/配图由容器统一轮询 /state 后经
     // showWhisper 送进来，本精灵不再自己轮询（改造前的 whisperLoopTimer / broadcastLoopTimer 已删）
@@ -141,6 +148,7 @@ class PetSprite {
     // DOM：sprite 钉在窗口内 (margin.l, margin.t)；宠物"位置"= sprite 位置，窗口随余量外扩
     this.el = document.createElement('div');
     this.el.className = 'pet-sprite';
+    this.el.dataset.sleepPhase = 'awake';
     this.el.style.left = this.margin.l + 'px';
     this.el.style.top = this.margin.t + 'px';
     this.el.style.setProperty('--pet-size', this.size + 'px');
@@ -269,6 +277,19 @@ class PetSprite {
   }
 
   dispose() {
+    if (this.sleepState) this.sleepState = S.disposeSleep(this.sleepState);
+    this.sleeping = false;
+    this.activeSleepTicket = null;
+    if (this.el.dataset) this.el.dataset.sleepPhase = 'awake';
+    ++this.gen;
+    if (this.cancelLoad) this.cancelLoad();
+    this.pending = null;
+    this.frontPlayback = null;
+    for (const video of [this.videoA, this.videoB]) {
+      video.onended = null;
+      video.pause();
+      window.PetMediaCache?.release(video);
+    }
     this.ac.abort();
     if (this.bubbleTimer !== null) window.clearTimeout(this.bubbleTimer);
     if (this.whisperTimer !== null) window.clearTimeout(this.whisperTimer);
@@ -451,10 +472,15 @@ class PetSprite {
   }
 
   // 双缓冲切换（与浏览器同一套：前台 opacity 切换 + 降级视频清 handler 并停播，防残留 ended 雪崩）
-  switchTo(next, nextOnce) {
+  switchTo(next, nextOnce, sleepTicket = null) {
     if (!next) return;
     const pending = this.pending;
-    if (pending && pending.anim === next && pending.once === nextOnce) {
+    if (
+      pending &&
+      pending.anim === next &&
+      pending.once === nextOnce &&
+      (pending.sleepTicket ?? null) === sleepTicket
+    ) {
       // 防重命中（单动画点击时目标=当前动画，不重播）：仍消费 Q 弹标记，压当前前台视频，
       // 保证「点击唯一动画」时挤压反馈不丢（与浏览器同构）。
       if (this.pendingSquash) {
@@ -463,56 +489,169 @@ class PetSprite {
       }
       return;
     }
+    if (this.cancelLoad) this.cancelLoad();
     const gen = ++this.gen;
-    this.pending = { anim: next, once: nextOnce, gen };
+    this.activeSleepTicket = sleepTicket;
+    this.pending = { anim: next, once: nextOnce, gen, ...(sleepTicket === null ? {} : { sleepTicket }) };
     const target = this.front === 0 ? this.videoB : this.videoA;
     const el = target;
     if (!el) return;
-    el.src = this.assetBase + encodeURIComponent(next) + (S.ANIMATION_EXT || '.webm');
-    el.loop = !nextOnce;
-    el.muted = true;
-    el.autoplay = true;
-    el.playsInline = true;
-    el.onended = nextOnce ? () => this.handleEnded() : null;
-    // 加载兜底（与浏览器 web 端 fetch+blob 的 10s 超时同义）：素材加载失败或卡住时必须释放
-    // pending，否则它永久挂起——之后相同目标会被防重分支吞掉、不同目标靠 gen 覆盖，
-    // 表现就是"点了没反应"（#62 报告的就是 web 端同一类问题，桌面端此前完全没有兜底）。
-    const loadGuard = (why) => {
-      if (!this.pending || this.pending.gen !== gen) return;
-      this.pending = null;
-      console.warn('[dsh-pet] 素材加载失败 pet=' + this.pet.id + ' anim=' + next + '：' + why + '（已释放本次切换）');
-    };
-    const loadTimer = window.setTimeout(() => loadGuard('10s 超时'), 10000);
-    el.onerror = () => {
-      window.clearTimeout(loadTimer);
-      loadGuard('video error');
-    };
-    el.load();
-    const onReady = () => {
-      el.removeEventListener('loadeddata', onReady);
-      window.clearTimeout(loadTimer);
-      el.onerror = null;
-      if (this.pending && this.pending.gen !== gen) return;
-      const old = this.front === 0 ? this.videoA : this.videoB;
-      el.classList.add('is-front');
-      if (old && old !== el) {
-        old.classList.remove('is-front');
-        old.onended = null;
-        old.pause();
+    let retries = 0;
+    const beginLoad = () => {
+      if (this.gen !== gen) return;
+      this.pending = { anim: next, once: nextOnce, gen, ...(sleepTicket === null ? {} : { sleepTicket }) };
+      let cancelled = false;
+      let retryTimer = null;
+      let loadTimer = null;
+      let mediaBinding = null;
+      const cleanup = () => {
+        cancelled = true;
+        mediaBinding?.cancelPending();
+        el.removeEventListener('loadeddata', onReady);
+        window.clearTimeout(loadTimer);
+        window.clearTimeout(retryTimer);
+        el.onerror = null;
+        if (this.cancelLoad === cleanup) this.cancelLoad = null;
+      };
+      // 超时不立即取消视频：慢网络的迟到首帧仍可恢复。只重试同角色同目标两次，
+      // 保留旧前台；成功、换目标和销毁均清理任务，404 不会造成无限请求。
+      const loadGuard = (why) => {
+        if (cancelled || this.gen !== gen) return;
+        window.clearTimeout(loadTimer);
+        this.pending = null;
+        console.warn('[dsh-pet] 素材加载失败 pet=' + this.pet.id + ' anim=' + next + '：' + why);
+        if (retryTimer !== null) return;
+        if (retries >= 2) {
+          if (sleepTicket !== null && this.sleepState?.revision === sleepTicket) {
+            // 只有阶段的最终失败才换安全段；重试中不复活旧源，失效首帧也不再接管。
+            cleanup();
+            this.sleepLoadFailed(sleepTicket);
+            return;
+          }
+          // 非睡眠新目标的有限重试已耗尽，仍显示的旧循环可继续恢复；迟到首帧仍能接管。
+          if (this.frontPlayback) {
+            this.frontPlayback.resumeGen = gen;
+            if (this.frontPlayback.endedWhileReplacing) this.frontPlayback.recover();
+          }
+          return;
+        }
+        retryTimer = window.setTimeout(
+          () => {
+            cleanup();
+            ++retries;
+            beginLoad();
+          },
+          2000 * (retries + 1),
+        );
+      };
+      const onReady = () => {
+        if (cancelled || this.gen !== gen) return;
+        cleanup();
+        const old = this.front === 0 ? this.videoA : this.videoB;
+        el.classList.add('is-front');
+        if (old && old !== el) {
+          old.classList.remove('is-front');
+          old.onended = null;
+          old.pause();
+        }
+        this.front = el === this.videoA ? 0 : 1;
+        this.pending = null;
+        const playback = {
+          resumeGen: gen,
+          endedWhileReplacing: false,
+          endedConsumed: false,
+          recover: null,
+          ...(sleepTicket === null ? {} : { sleepTicket }),
+        };
+        this.frontPlayback = playback;
+        // 原生 loop 偶尔仍会提前 ended；只允许当前前台/当前代际续播。
+        // 重入、拒播和密集 ended 均有界，不靠网络重抓或无限定时重试自救。
+        let replaying = false;
+        let recoveryBlocked = false;
+        let lastReplayAt = -Infinity;
+        const recoverLoop = () => {
+          const front = this.front === 0 ? this.videoA : this.videoB;
+          if (this.frontPlayback !== playback || front !== el || !el.loop) return;
+          if (playback.resumeGen !== this.gen || this.pending) {
+            // 替换期间唯一一次 ended 不能丢失：失败耗尽后主动恢复，而非等待不存在的第二次事件。
+            playback.endedWhileReplacing = true;
+            return;
+          }
+          if (replaying || recoveryBlocked) return;
+          playback.endedWhileReplacing = false;
+          const now = performance.now();
+          if (now - lastReplayAt < 250) {
+            recoveryBlocked = true;
+            console.warn('[dsh-pet] 循环恢复过于频繁，停止自动重试 pet=' + this.pet.id + ' anim=' + next);
+            return;
+          }
+          replaying = true;
+          lastReplayAt = now;
+          try {
+            el.currentTime = 0;
+            Promise.resolve(el.play())
+              .catch(() => {
+                recoveryBlocked = true;
+                console.warn('[dsh-pet] 循环恢复失败 pet=' + this.pet.id + ' anim=' + next);
+              })
+              .finally(() => {
+                replaying = false;
+                if (playback.endedWhileReplacing) recoverLoop();
+              });
+          } catch {
+            replaying = false;
+            recoveryBlocked = true;
+            console.warn('[dsh-pet] 循环恢复失败 pet=' + this.pet.id + ' anim=' + next);
+          }
+        };
+        const finishOnce = () => {
+          const front = this.front === 0 ? this.videoA : this.videoB;
+          if (this.frontPlayback !== playback || front !== el || playback.endedConsumed) return;
+          if (playback.resumeGen !== this.gen || this.pending) {
+            playback.endedWhileReplacing = true;
+            return;
+          }
+          playback.endedWhileReplacing = false;
+          playback.endedConsumed = true;
+          if (this.gen !== gen) {
+            // 失败目标未出画；不能把其移动/Q弹计划带入旧动作的后续链。
+            this.pendingMove = null;
+            this.pendingSquash = false;
+          }
+          this.anim = next;
+          this.once = true;
+          this.handleEnded();
+        };
+        playback.recover = nextOnce ? finishOnce : recoverLoop;
+        el.onended = playback.recover;
+        el.style.transform = this.facing === 'right' ? 'scaleX(-1)' : '';
+        el.play().catch(() => {});
+        // 等新点击动画就位后才消费 Q 弹/移动标记。
+        if (this.pendingSquash) {
+          this.pendingSquash = false;
+          this.startSquash(el);
+        }
+        if (this.pendingMove) this.startMoveDrive(el);
+      };
+      this.cancelLoad = cleanup;
+      const source = this.assetBase + encodeURIComponent(next) + (S.ANIMATION_EXT || '.webm');
+      el.loop = !nextOnce;
+      el.muted = true;
+      el.autoplay = true;
+      el.playsInline = true;
+      el.onended = null;
+      el.onerror = () => loadGuard('video error');
+      el.addEventListener('loadeddata', onReady);
+      loadTimer = window.setTimeout(() => loadGuard('10s 超时'), 10000);
+      if (window.PetMediaCache && typeof window.PetMediaCache.bind === 'function') {
+        mediaBinding = window.PetMediaCache.bind(el, source, { isCurrent: () => this.gen === gen });
+      } else {
+        el.src = source;
+        el.load();
+        if (el.readyState >= 2) onReady();
       }
-      this.front = this.front === 0 ? 1 : 0;
-      this.pending = null;
-      el.style.transform = this.facing === 'right' ? 'scaleX(-1)' : '';
-      el.play().catch(() => {});
-      // 点击 Q 弹：等新动画就位后才压（压的是新点击动画的首帧，与浏览器一致）
-      if (this.pendingSquash) {
-        this.pendingSquash = false;
-        this.startSquash(el);
-      }
-      if (this.pendingMove) this.startMoveDrive(el);
     };
-    el.addEventListener('loadeddata', onReady);
-    if (el.readyState >= 2) onReady();
+    beginLoad();
   }
 
   playOnce(name) {
@@ -524,7 +663,7 @@ class PetSprite {
   // 动画链（与浏览器 pickNext 语义一致，纯逻辑在 shared）
   playIdle() {
     // 睡着：不掷骰、不漫游，停在睡觉动画上（它是 loop，不会 ended；点一下才醒）
-    if (this.sleeping) {
+    if (this.isSleepQuiet?.() ?? this.sleeping) {
       this.ensureSleeping();
       return;
     }
@@ -570,36 +709,65 @@ class PetSprite {
    * 注意：绝不引用**别的宠物**的动画名 —— 素材按素材根分配，串用会 404。
    */
   sleepAnimName() {
-    const pool = this.animations.events && this.animations.events.sleep;
-    if (Array.isArray(pool) && pool.length) {
-      const slot = pool[Math.floor(Math.random() * pool.length)];
-      const name = Array.isArray(slot) ? slot[0] : slot;
-      if (typeof name === 'string' && name) return name;
-    }
-    const own = [];
-    for (const cat of this.animations.categories || []) {
-      for (const a of cat.actions || []) own.push(a);
-    }
-    const hit = own.find((n) => typeof n === 'string' && /睡|憩|眠|sleep|dream/i.test(n));
-    if (hit) return hit;
-    return (this.animations.idle || [])[0] || null;
+    return S.pickSleepFallback(this.animations);
   }
 
-  /** 睡着状态下确保停在睡觉动画（loop）。重复调用是幂等的 */
+  /** 免打扰覆盖开始/循环/醒来过渡；sleeping 仍是可被 S 反转的睡眠意图。 */
+  isSleepQuiet() {
+    return this.sleepState ? S.sleepIsQuiet(this.sleepState) : this.sleeping === true;
+  }
+
+  applySleepTransition(transition) {
+    if (transition.state === this.sleepState) return false;
+    this.sleepState = transition.state;
+    this.sleeping = this.sleepState.phase === 'starting' || this.sleepState.phase === 'looping';
+    this.sleepAnim = this.sleepState.names?.loop ?? null;
+    this.el.dataset.sleepPhase = this.sleepState.phase;
+    this.pendingMove = null;
+    this.pendingSquash = false;
+    const clip = transition.playback;
+    if (clip) {
+      this.anim = clip.name;
+      this.once = clip.once;
+      this.switchTo(clip.name, clip.once, clip.ticket);
+    } else {
+      // 无播放命令（清醒/失败耗尽）也须撤销旧请求，不能让迟到首帧或 ended 重新接管。
+      ++this.gen;
+      if (this.cancelLoad) this.cancelLoad();
+      this.pending = null;
+      this.activeSleepTicket = null;
+      if (transition.resumeIdle) {
+        if (this.animations.idle.length) this.playOnce(S.pick(this.animations.idle, this.anim));
+        else this.playIdle();
+      }
+    }
+    return true;
+  }
+
+  /** 只由两次重试耗尽调用；每轮最多一个自有安全段，不反复请求坏序列。 */
+  sleepLoadFailed(ticket) {
+    if (!this.sleepState || this.sleepState.revision !== ticket) return;
+    const selected = this.sleepState.names;
+    const blocked = [selected?.start, selected?.loop, selected?.end, this.sleepState.clip?.name].filter(Boolean);
+    const fallback = S.pickSleepFallback(this.animations, blocked);
+    this.applySleepTransition(S.failSleep(this.sleepState, ticket, fallback));
+  }
+
+  /** 恢复当前阶段，不重新选套；加载重试期间相同 ticket 不会刷新请求预算。 */
   ensureSleeping() {
-    if (!this.sleepAnim) this.sleepAnim = this.sleepAnimName();
-    if (!this.sleepAnim) return;
-    if (this.anim === this.sleepAnim && this.once === false) return; // 已经在放
-    this.anim = this.sleepAnim;
-    this.once = false;
-    this.switchTo(this.sleepAnim, false);
+    const clip = this.sleepState?.clip;
+    if (!clip) return;
+    if (this.anim === clip.name && this.once === clip.once && this.activeSleepTicket === clip.ticket) return;
+    this.anim = clip.name;
+    this.once = clip.once;
+    this.switchTo(clip.name, clip.once, clip.ticket);
   }
 
   /** 睡下：停一切运动、收起气泡、切睡觉动画（loop） */
   sleep() {
     if (this.sleeping) return;
-    this.sleeping = true;
-    this.sleepAnim = this.sleepAnimName();
+    const transition = S.enterSleep(this.sleepState, S.pickSleepSequence(this.animations), this.sleepAnimName());
+    if (transition.state === this.sleepState) return;
     this.stopMove();
     this.stopDragFollow();
     this.stopThrow();
@@ -619,7 +787,7 @@ class PetSprite {
       this.bubbleTimer = null;
     }
     this.renderBubble();
-    this.ensureSleeping();
+    this.applySleepTransition(transition);
     console.log(
       '[dsh-pet] ' + new Date().toTimeString().slice(0, 8) + ' pet=' + this.pet.id + ' 睡下（' + this.sleepAnim + '）',
     );
@@ -630,21 +798,20 @@ class PetSprite {
    * @param withAnim true = 播一段「被惊醒」的点击回应（用户点的）；false = 静默醒来（如模式切换）
    */
   wake(withAnim) {
-    if (!this.sleeping) return;
-    this.sleeping = false;
-    const prev = this.sleepAnim;
-    this.sleepAnim = null;
-    // 惊醒动画：优先点播池里名字带「惊醒 / 吓一跳 / wake」的，找不到就先待机一拍再回随机链
+    if (!this.isSleepQuiet()) return;
+    const transition = S.wakeSleep(this.sleepState, withAnim === true);
+    if (transition.state === this.sleepState) return;
+    // 没配置 end 的旧角色仍保留原来的惊醒回应；三段角色始终使用已选同一套 end。
     const startled =
-      withAnim && prev ? (this.animations.clicks || []).find((n) => /惊醒|吓一跳|wake/i.test(n)) : undefined;
+      transition.resumeIdle && withAnim
+        ? (this.animations.clicks || []).find((n) => /惊醒|吓一跳|wake/i.test(n))
+        : undefined;
+    this.applySleepTransition(startled ? { ...transition, resumeIdle: false } : transition);
     console.log('[dsh-pet] ' + new Date().toTimeString().slice(0, 8) + ' pet=' + this.pet.id + ' 醒来');
     if (startled) {
       this.pendingSquash = true;
       this.playOnce(startled);
-      return;
     }
-    if (this.animations.idle.length) this.playOnce(S.pick(this.animations.idle, this.anim));
-    else this.playIdle();
   }
 
   /** 睡 / 醒 切换（右键菜单与快捷键共用） */
@@ -687,13 +854,23 @@ class PetSprite {
   }
 
   handleEnded() {
-    if (this.dragState.active) return;
-    // 睡着：任何动画结束都回到睡觉动画上（碎碎念/余额在事件入口已挡掉，这里是兜底）
-    if (this.sleeping) {
+    // 阶段优先于 idle/click/event 同名分类；过时前台票据不能推进新一轮睡眠。
+    if (this.isSleepQuiet?.() ?? this.sleeping) {
+      if (this.sleepState && this.frontPlayback?.sleepTicket === this.sleepState.revision) {
+        const transition = S.finishSleep(this.sleepState, this.frontPlayback.sleepTicket);
+        if (this.applySleepTransition(transition)) return;
+      }
       this.ensureSleeping();
       return;
     }
+    if (this.dragState.active) return;
     const { animations } = { animations: this.animations };
+    // 角色常用同一段素材兼任待机/点击/事件。待机结束必须先回随机链，
+    // 否则按事件或互动分类会永远再播同一段待机（角色只会观望）。
+    if (animations.idle.includes(this.anim)) {
+      this.playIdle();
+      return;
+    }
     // 事件动画播完：回 idle（与 drag/clicks 同分支，不进随机链）；气泡由定时器自动消失，与动画解耦
     const isEvent = S.isEventAnim(animations.events, this.anim);
     if (isEvent) {
@@ -831,7 +1008,7 @@ class PetSprite {
 
   /** 跟随单帧：朝光标自由移动（XY 都跟），到位/被占用时停在原地 */
   followTick(dt) {
-    if (this.sleeping) return; // 睡着：不跟随（醒来后由 setMode/startFollow 重新决定）
+    if (this.isSleepQuiet?.() ?? this.sleeping) return; // 开始/循环/醒来过渡都不跟随。
     const cur = this.cursorNow();
     if (!cur) return;
     // 手握宠物、飞行、右键菜单、对话框、点击回应动画期间：跟随让位（这些交互优先）
@@ -907,7 +1084,14 @@ class PetSprite {
   /** 头部区域触发的专属动画（冷却10s；拖拽/飞行/菜单/对话中不触发） */
   playHeadPet() {
     // 悬停不是叫醒手势，不应打断睡姿；点击才叫醒。
-    if (this.sleeping || this.dragState.active || this.throwRef !== null || this.menuOpen || this.chatOpen) return;
+    if (
+      (this.isSleepQuiet?.() ?? this.sleeping) ||
+      this.dragState.active ||
+      this.throwRef !== null ||
+      this.menuOpen ||
+      this.chatOpen
+    )
+      return;
     const anim = '点击回应-害羞惊讶';
     if (this.animations.clicks.includes(anim)) this.playOnce(anim);
   }
@@ -918,7 +1102,7 @@ class PetSprite {
     if (!PET_MODES.includes(mode) || mode === this.mode) return;
     this.mode = mode;
     // 切模式意味着"要它动起来/换个活法"——睡着就先静默叫醒，否则新模式看起来毫无反应
-    if (this.sleeping) this.wake(false);
+    if (this.isSleepQuiet?.() ?? this.sleeping) this.wake(false);
     if (mode === 'follow') this.startFollow();
     else this.stopFollow();
     this.playIdle(); // wander=放开随机链 / idle=按 fixed 掷骰 / follow=原地动画（位移交给跟随循环）
@@ -1234,8 +1418,8 @@ class PetSprite {
     // 拖拽中宠物滞后于光标，光标可能跑到窗口外→窗口翻回穿透→本窗口收不到 pointermove/pointerup
     // （宠物"飞"出去，见 pointer-target.js）。这里上报"我正在用输入"，主进程据此绝不翻回穿透。
     this.syncInputBusy();
-    // 注意：舞台「拍平」（去掉 translateY(bottomPad)）不能在这里做——
-    // 纯点击（按下即松开）会让人物瞬移上移再落下。与浏览器一致：只有拖拽超过阈值才拍平。
+    // 舞台脚底偏移始终保持初始化值；点击、起拖和松手都不切换 transform，
+    // 否则跨过拖拽阈值的瞬间身体会上跳 bottomPad，松手时又跳回来。
   }
 
   onPointerMove(e) {
@@ -1246,9 +1430,9 @@ class PetSprite {
     const dy = toLocal(e.screenY) - d.sy;
     if (!d.dragging) {
       if (Math.hypot(dx, dy) < S.DRAG_THRESHOLD) return;
+      // 真正跨阈值才唤醒；仅按下仍由 click 播本套醒来，脚底偏移/拖拽物理保持原样。
+      if (this.isSleepQuiet?.() ?? this.sleeping) this.wake(false);
       d.dragging = true;
-      // 真正开始拖拽才把舞台拍平（人物随光标拿起；与浏览器 dragging 语义一致）
-      this.stage.style.transform = 'none';
       if (this.animations.drag.length) {
         this.playOnce(S.pick(this.animations.drag));
       }
@@ -1267,11 +1451,11 @@ class PetSprite {
   onPointerUp(e) {
     const d = this.dragState;
     const wasDragging = d.dragging;
+    const capturedTarget = this.dragTarget;
     d.active = false;
     d.dragging = false;
     this.hit.classList.remove('dragging');
-    this.stopDragFollow(); // 弹簧跟随立即停（位置定格在实时 this.pos）
-    this.stage.style.transform = 'translateY(' + this.bottomPad + 'px)';
+    this.stopDragFollow();
     this.syncInputBusy(); // 拖拽结束：交还给常规判定（幂等，非拖拽时多调一次不发 IPC）
     // 提示复位：点击/拖拽期间收起的悬浮提示，指针仍在命中区内就恢复（与浏览器 handlePointerUp 同一处理）。
     // 用 hitRect 几何判定而不是 getBoundingClientRect：命中区是窗口坐标里的权威几何，与 onMouseMove 同源。
@@ -1309,13 +1493,23 @@ class PetSprite {
       // 修复：旧实现 switchTo(idle,false)（loop=true，ended 永不触发）→ 随机链永远回不来，
       // 永远卡在同一段待机动画；改为 playOnce（once=true）播一遍 → ended → handleEnded → playIdle 随机链
       if (this.animations.idle.length) this.playOnce(S.pick(this.animations.idle, this.anim));
-      // 释放位置 = 弹簧跟随后的实际包围盒左上角（this.pos 实时；不是指针目标——
-      // 跟手滞后时落点跟随宠物实际位置，与浏览器 boxPx 同语义）
+      // 甩动从弹簧实时位置起飞；普通放置另外采用最终指针目标，消除跟手滞后。
       const px = this.pos.x;
       const py = this.pos.y;
       // 初速估算：够快就抛掷（重力+边缘反弹+落地摩擦），否则原地放下
-      const vel = S.estimateReleaseVelocity(this.dragTrail, performance.now(), this.physics);
+      // 手势分类先按单位力度估算，避免throwPower把慢拖放大成甩动或吞掉低力度快甩。
+      const gesture = S.estimateReleaseVelocity(this.dragTrail, performance.now(), { ...this.physics, throwPower: 1 });
+      const flinging =
+        AREAS.length > 0 &&
+        e?.type === 'pointerup' &&
+        gesture &&
+        Math.hypot(gesture.vx, gesture.vy) >= PLACE_FLING_SPEED;
+      const vel = flinging
+        ? { vx: gesture.vx * this.physics.throwPower, vy: gesture.vy * this.physics.throwPower }
+        : null;
       this.dragTrail = [];
+      // 先统一验证几何：慢放和快甩都不能在无效视口里提交位置或启动飞行。
+      if (!Number.isFinite(VIEW.w) || VIEW.w <= 0 || !Number.isFinite(VIEW.h) || VIEW.h <= 0) return;
       if (vel) {
         console.log(
           '[dsh-pet] ' +
@@ -1334,23 +1528,26 @@ class PetSprite {
         // customPos 语义 = 宠物**中心**比例（position() 用 rx*W - halfW 还原左上角）。
         // 松手夹取：按 planMove 同一边界把角色身体（HIT_BOX）夹回工作区内——
         // sideAllow 让身体贴屏幕边缘（与漫游一致），但不允许拖到屏幕外丢失。
-        const cx = px + this.halfW;
-        const cy = py + this.halfH;
+        // 真实up可能比最后move更晚；取消/捕获丢失的零坐标不可信，退回捕获目标。
+        const target =
+          e?.type === 'pointerup' && Number.isFinite(e.screenX) && Number.isFinite(e.screenY)
+            ? { x: d.petX + toLocal(e.screenX) - d.sx, y: d.petY + toLocal(e.screenY) - d.sy }
+            : capturedTarget || { x: px, y: py };
+        // 舞台偏移在整个手势中恒定，窗口只跟随指针增量，不再重复减去 bottomPad。
+        const cx = target.x + this.halfW;
+        const cy = target.y + this.halfH;
         const side = this.sideAllow;
         const m = 20; // 安全边距（与 moves.default.margin 一致）
-        const area = S.resolveRect(AREAS, cx, cy);
-        if (area) {
-          const minX = area.x + m + this.halfW - side;
-          const maxX = area.x + area.width - m - this.halfW + side;
-          const minY = area.y + m + this.halfH;
-          const maxY = area.y + area.height - m - this.halfH;
-          this.customPos = {
-            rx: Math.max(minX, Math.min(cx, maxX)) / VIEW.w,
-            ry: Math.max(minY, Math.min(cy, maxY)) / VIEW.h,
-          };
-        } else {
-          this.customPos = { rx: cx / VIEW.w, ry: cy / VIEW.h };
-        }
+        // 无屏区域（例如初次几何同步前）退回有效视口，仍执行同一安全夹取。
+        const area = S.resolveRect(AREAS, cx, cy) || { x: 0, y: 0, width: VIEW.w, height: VIEW.h };
+        const minX = area.x + m + this.halfW - side;
+        const maxX = area.x + area.width - m - this.halfW + side;
+        const minY = area.y + m + this.halfH;
+        const maxY = area.y + area.height - m - this.halfH;
+        this.customPos = {
+          rx: (minX > maxX ? area.x + area.width / 2 : Math.max(minX, Math.min(cx, maxX))) / VIEW.w,
+          ry: (minY > maxY ? area.y + area.height / 2 : Math.max(minY, Math.min(cy, maxY))) / VIEW.h,
+        };
         this.position();
         // 释放后的最终窗口位置（position() 换算后），冒烟断言"释放不位移"用
         window.__dshPetDebug.lastDragRelease = { x: this.pos.x, y: this.pos.y };
@@ -1538,9 +1735,9 @@ class PetSprite {
     if (d.active || d.dragging || this.justDragged) return;
     this.clickBlip(); // 点击音效（开关在设置页；睡着了也叫醒时响一下）
     // 睡着：点一下就叫醒（播一段惊醒回应），不走进下面的点击回应/积分逻辑
-    if (this.sleeping) {
-      this.wake(true);
-      return;
+    if (this.isSleepQuiet?.() ?? this.sleeping) {
+      if (this.sleeping) this.wake(true);
+      return; // ending 不被普通点击动画抢占；S 仍可重新睡下。
     }
     // 积分判定已在 onPointerDown（按下即触发）完成：
     // 本次按下已触发过积分 → 只收手停住、**不**再播普通点击动画（粒子+弹窗即反馈，与浏览器同构）
@@ -1603,6 +1800,7 @@ class PetSprite {
       balanceEnabled: this.pet.balanceEnabled === true,
       animations: this.animations,
       currentMode: this.mode, // 模式子菜单：给当前档打 ✓（shared/menu.ts 按它加前缀）
+      sleeping: this.sleeping, // 动作内的睡觉入口，睡着时显示叫醒
     });
     if (!tree.length) return;
     this.menuOpen = true;
@@ -1669,6 +1867,8 @@ class PetSprite {
       return;
     }
     if (!leaf.anim) return;
+    // 显式点播不是自动打扰：静默退出阶段后执行，不能留下一个等待旧 ended 的醒来状态。
+    if (this.isSleepQuiet?.() ?? this.sleeping) this.wake(false);
     // 文字类（noMirror）朝右站姿是镜像的：点播前强制朝左，避免文字镜像（与浏览器随机链"朝右不选文字"同语义）
     if (S.isNoMirrorAnimation(this.animations.categories, leaf.anim) && this.facing === 'right') {
       this.facing = 'left';

@@ -48,6 +48,20 @@ async function loadConfig() {
   const res = await fetch(BASE + '/config', { cache: 'no-store' });
   if (!res.ok) throw new Error(`config http ${res.status}`);
   const merged = await res.json();
+  // 同源壳/网页使用轻量版本清单；旧服务或元数据失败只跳过缓存，不阻断配置。
+  if (
+    window.PetMediaCache &&
+    typeof window.PetMediaCache.configure === 'function' &&
+    /^https?:$/.test(location.protocol)
+  ) {
+    try {
+      const response = await fetch(BASE + '/config/meta', { cache: 'no-store', signal: AbortSignal.timeout(4000) });
+      const metadata = response.ok ? await response.json() : null;
+      window.PetMediaCache.configure(metadata?.media || {});
+    } catch {
+      window.PetMediaCache.configure({});
+    }
+  }
   return {
     pets: S.flattenConfigPets(merged),
     // 拖拽抛掷物理参数（顶层全局，所有宠物共用；合并器已填内置默认）
@@ -59,23 +73,8 @@ async function loadConfig() {
   };
 }
 
-// ---------- 动画预加载（空闲时把常用动画拉入 HTTP 缓存，消除切换延迟） ----------
-function preloadCommonAnimations() {
-  if (!config || !config.pets || !config.pets.length) return;
-  const pet = config.pets[0];
-  const animations = pet.animations || {};
-  const names = new Set();
-  for (const name of animations.idle || []) names.add(name);
-  for (const name of animations.turn || []) names.add(name);
-  for (const name of animations.clicks || []) names.add(name);
-  for (const a of animations.moves?.actions || []) names.add(a.name);
-  const assetBase = BASE + '/thumb/' + encodeURIComponent(pet.assetRoot || pet.id) + '/';
-  const ext = S.ANIMATION_EXT || '.webm';
-  for (const name of names) {
-    fetch(assetBase + encodeURIComponent(name) + ext, { cache: 'force-cache' }).catch(() => {});
-  }
-  console.log('[dsh-pet] 动画预加载完成:', names.size, '个');
-}
+// 不再后台并发预抓整套动画。首播交给video流，完整缓存由media-cache按需提升，
+// 避免预抓与正在播放的角色抢带宽，也不把fetch响应头误报为下载完成。
 
 // ---------- 启动（配置校验通过才建 sprite；失败大声报错 + 5s 自动重试） ----------
 async function boot() {
@@ -119,10 +118,6 @@ async function boot() {
     }
     for (const s of sprites) s.playIdle();
     startLoops();
-    // 空闲时预加载常用动画（待机/转向/点击/走动），消除首次切换的加载延迟
-    if (typeof requestIdleCallback === 'function') {
-      requestIdleCallback(() => preloadCommonAnimations(), { timeout: 5000 });
-    }
   } catch (e) {
     showError('配置加载失败：' + (e && e.message ? String(e.message) : String(e)));
     scheduleReboot();

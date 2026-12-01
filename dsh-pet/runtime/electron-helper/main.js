@@ -73,6 +73,12 @@ app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 // "Electron"，userData 便落到 %APPDATA%\Electron —— 那是所有这么跑的 Electron 脚本的公共目录，
 // 我们的 DPI 缓存与 Chromium profile 都会和别人混在一起。必须赶在任何 getPath('userData') 之前设。
 app.setName('dsh-pet-electron-helper');
+if (process.env.DSH_HOME) {
+  const helperDataDir = require('node:path').resolve(process.env.DSH_HOME, 'dsh-pet', 'electron-helper');
+  require('node:fs').mkdirSync(helperDataDir, { recursive: true });
+  app.setPath('userData', helperDataDir);
+  app.setPath('sessionData', helperDataDir);
+}
 
 /** DPI 探测子进程模式：不建窗口，只把主屏 scaleFactor 打到 stdout 就退出（见 probePrimaryScale） */
 const DPI_PROBE = process.env.DSH_PET_DPI_PROBE === '1';

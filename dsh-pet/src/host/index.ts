@@ -55,11 +55,21 @@
  * TODO(类型)：peer 依赖类型包本地暂不可解析，ctx/req/res 暂用 any；
  *             依赖可解析后替换为 DSH 官方类型。
  */
-import { createReadStream, existsSync, fstatSync } from 'node:fs';
-import { readFile, mkdir, writeFile } from 'node:fs/promises';
+import { existsSync, realpathSync, statSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { Transform } from 'node:stream';
+import { readFile, mkdir, writeFile, open, rename, unlink, stat as pathStat } from 'node:fs/promises';
+import { setImmediate as yieldTurn } from 'node:timers/promises';
+import {
+  MAX_MEDIA_ENTRIES,
+  MEDIA_SCAN_BYTES,
+  MediaRevisions,
+  mediaFingerprint,
+  type MediaRevision,
+} from './media-revision';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { homedir } from 'node:os';
-import { join, normalize, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths';
 import { credentialRef } from '@deepseek-ai/dsh-credentials';
@@ -75,6 +85,7 @@ import {
   flattenPetList,
   ID_FORBIDDEN,
   migrateUserConfig,
+  parseEditedAnimationWeights,
   readAllConfig,
   readPetConfigEntry,
   readUserConfig,
@@ -118,6 +129,107 @@ const PACKAGE_MEMES_DIR = join(PACKAGE_ROOT_ASSETS, 'memes');
 
 /** 路由前缀 */
 const ROUTE_PREFIX = '/dsh-pet-7340';
+
+/** Host stays self-contained (no shared runtime import/chunk); declaration semantics match public shared API. */
+function roleDeclarations(value: unknown) {
+  const object = (input: unknown): Record<string, unknown> => (isPlainObject(input) ? input : {});
+  const animations = object(value);
+  const events = object(animations.events);
+  const names = new Set<string>();
+  const groups: Record<string, Set<string>> = Object.create(null);
+  let values = 0;
+  let truncated = false;
+  let invalidNames = 0;
+  const add = (group: string, input: unknown, depth = 0): void => {
+    if (++values > 2048) {
+      truncated = true;
+      return;
+    }
+    if (Array.isArray(input)) {
+      if (input.length > 256) truncated = true;
+      if (depth >= 2) {
+        truncated = true;
+        return;
+      }
+      for (const item of input.slice(0, 256)) add(group, item, depth + 1);
+    } else if (typeof input === 'string') {
+      // eslint-disable-next-line no-control-regex -- animation names must reject NUL/control bytes.
+      if (!input || input.length > 255 || input.includes('..') || /[\\/:\x00-\x1f*?"<>|]/.test(input)) {
+        invalidNames++;
+        return;
+      }
+      if (!names.has(input) && names.size >= 256) {
+        truncated = true;
+        return;
+      }
+      names.add(input);
+      (groups[group] ??= new Set()).add(input);
+    }
+  };
+  for (const key of ['idle', 'turn', 'drag', 'clicks']) add(key === 'clicks' ? 'click' : key, animations[key]);
+  const actions = object(animations.moves).actions;
+  if (Array.isArray(actions)) {
+    if (actions.length > 256) truncated = true;
+    for (const action of actions.slice(0, 256)) add('move', object(action).name);
+  }
+  if (Array.isArray(animations.categories)) {
+    if (animations.categories.length > 256) truncated = true;
+    for (const category of animations.categories.slice(0, 256)) add('randomAction', object(category).actions);
+  }
+  let eventCount = 0;
+  for (const key in events) {
+    if (++eventCount > 256) {
+      truncated = true;
+      break;
+    }
+    add(
+      key === 'balance'
+        ? 'balanceAnimation'
+        : key === 'whisper'
+          ? 'sayAnimation'
+          : key === 'sleep'
+            ? 'sleepLoop'
+            : 'otherEvents',
+      events[key],
+    );
+  }
+  let sequence = false;
+  if (Array.isArray(animations.sleep)) {
+    if (animations.sleep.length > 32) truncated = true;
+    for (const item of animations.sleep.slice(0, 32)) {
+      const suite = object(item);
+      add('sleepStart', suite.start);
+      add('sleepLoop', suite.loop);
+      add('sleepEnd', suite.end);
+      const validSlot = (slot: unknown): boolean =>
+        typeof slot === 'string'
+          ? names.has(slot)
+          : Array.isArray(slot) && slot.some((name) => typeof name === 'string' && names.has(name));
+      if (validSlot(suite.start) && validSlot(suite.loop) && validSlot(suite.end)) sequence = true;
+    }
+  }
+  const counts: Record<string, number> = {};
+  for (const key of [
+    'idle',
+    'turn',
+    'drag',
+    'click',
+    'move',
+    'randomAction',
+    'balanceAnimation',
+    'sayAnimation',
+    'otherEvents',
+    'sleepStart',
+    'sleepLoop',
+    'sleepEnd',
+  ])
+    counts[key] = groups[key]?.size ?? 0;
+  const configured: Record<string, boolean | string> = { sayBubble: true };
+  for (const key of ['idle', 'turn', 'drag', 'click', 'move', 'randomAction', 'balanceAnimation', 'sayAnimation'])
+    configured[key] = counts[key] > 0;
+  configured.sleep = sequence ? 'sequence' : counts.sleepLoop > 0 ? 'loop' : 'fallback';
+  return { names: [...names], counts, configured, truncated, invalidNames };
+}
 
 /** 普通对象判定（数组与 null 都不算）：记忆文件的桶/条目形状校验用 */
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -244,76 +356,173 @@ export function parseRange(
 }
 
 /**
- * 流式返回一个文件（带 Content-Type / 长度 / 缓存头），支持单段 Range。
- *
- * Content-Length 必须取自**正在读的那个 fd**（open 事件里 fstat），不能先 stat 再另开流：用户往
- * $DSH_HOME/dsh-pet/main-animation/webm/ 复制或同名覆盖素材时，stat 与真正开始读之间文件会被截断/
- * 改写，一旦实际字节数少于声明的长度，这个响应就**永远不结束、也不报错**（浏览器表现为 stalled、
- * 视频 loadeddata 永不触发且无 error）——正是 issue #62 现场"数据断供"的一种成因。同一个 fd 的
- * fstat 拿到的大小与随后读出的字节天然一致。
- *
- * 为什么要 Range（上游 4864269）：视频会在播放中途按 `Range: bytes=N-` 补数据。服务端若忽略
- * Range 回整份 200，播放器会把整份当"后半段"拼接，解到错位处提前触发 ended —— 表现为动作被
- * 截断、播到一半就跳回待机。分三态处理：命中区间回 206 + 切片 + Content-Range；起点越界回 416；
- * 多段/非法/无 Range 仍回整份 200（保持原行为）。
+ * fstat, strong content revision and body all use ONE open descriptor, including seek/Range.
+ * Atomic file replacement cannot put a new body under an old version key. In-place writers must
+ * still publish atomically: an fd is not a filesystem snapshot (see media-revision.ts).
+ * Only a complete video 0-EOF Range becomes 200: persistent Chrome can reuse that first stream;
+ * partial/seek remains 206, unsatisfiable remains 416. Non-video Range behavior is unchanged.
  */
-function sendFile(res: ServerResponse, file: string, contentType: string, rangeHeader?: string): void {
-  const stream = createReadStream(file);
-  stream.once('open', (fd) => {
-    if (res.destroyed || res.writableEnded) {
-      stream.destroy(); // 客户端在开流前就放弃了
+async function sendFile(
+  req: IncomingMessage,
+  res: ServerResponse,
+  file: string,
+  contentType: string,
+  revisions: MediaRevisions,
+): Promise<void> {
+  let stream: ReturnType<Awaited<ReturnType<typeof open>>['createReadStream']> | undefined;
+  let guard: Transform | undefined;
+  let release = (): void => {};
+  let cancelled = res.destroyed || res.writableEnded;
+  const onClose = (): void => {
+    cancelled = true;
+    stream?.destroy();
+    guard?.destroy();
+    if (stream) release();
+  };
+  res.on('close', onClose);
+  const handle = await open(file, 'r').catch(() => undefined);
+  if (!handle) {
+    res.off('close', onClose);
+    res.destroy();
+    return;
+  }
+  release = () => {
+    void handle.close().catch(() => {});
+  };
+  try {
+    if (cancelled) return;
+    const video = contentType.startsWith('video/');
+    let stat = await handle.stat({ bigint: true });
+    let version = video ? await revisions.version(file, handle, stat, undefined, () => cancelled) : undefined;
+    const current = await handle.stat({ bigint: true });
+    if (mediaFingerprint(stat) !== mediaFingerprint(current)) version = undefined;
+    stat = current;
+    if (cancelled) return;
+    const total = Number(stat.size);
+    const etag = version ? `"${version}"` : undefined;
+    const modified = new Date(Number(stat.mtimeMs)).toUTCString();
+    const versions = new URL(req.url ?? '/', 'http://localhost').searchParams.getAll('v');
+    const requestedVersion = video && versions.length > 0;
+    const headers: Record<string, string | number> = {
+      'content-type': contentType,
+      'accept-ranges': 'bytes',
+      'cache-control': video ? (version ? 'private, no-cache' : 'private, no-store') : 'public, max-age=3600',
+      ...(video ? { vary: 'Cookie', 'last-modified': modified } : {}),
+      ...(etag ? { etag } : {}),
+    };
+    // A stale/invalid version must never receive the current body, even with conditional headers.
+    if (requestedVersion && (versions.length !== 1 || !version || versions[0] !== version)) {
+      res.writeHead(409, { ...headers, 'cache-control': 'private, no-store', 'content-length': 0 });
+      res.end();
       return;
     }
-    let total: number;
-    try {
-      total = fstatSync(fd).size;
-    } catch {
-      // 极端情况下 fstat 拿不到：不发长度头，交给 Node 用 chunked 收尾（长度天然一致，只是没声明）
-      res.writeHead(200, { 'content-type': contentType, 'cache-control': 'public, max-age=3600' });
-      stream.pipe(res);
+    if (requestedVersion) headers['cache-control'] = 'private, max-age=31536000, immutable';
+    const noneMatch = req.headers?.['if-none-match'];
+    const unchanged =
+      typeof noneMatch === 'string' &&
+      noneMatch.split(',').some((item) => item.trim() === '*' || (etag && item.trim().replace(/^W\//, '') === etag));
+    const since = req.headers?.['if-modified-since'];
+    if (
+      video &&
+      (unchanged || (!noneMatch && version && typeof since === 'string' && Date.parse(modified) <= Date.parse(since)))
+    ) {
+      res.writeHead(304, headers);
+      res.end();
       return;
     }
-    const range = parseRange(rangeHeader, total);
+    let rangeHeader = req.headers?.range;
+    const ifRange = req.headers?.['if-range'];
+    // HTTP dates have one-second precision. A recently modified file is not a strong date
+    // validator; conservatively require the RFC's 60-second safety window (also for ctime).
+    const strongDate = Math.max(Number(stat.mtimeMs), Number(stat.ctimeMs)) <= Date.now() - 60_000;
+    if (
+      video &&
+      ifRange &&
+      (typeof ifRange !== 'string' ||
+        (ifRange !== etag && (!strongDate || Date.parse(ifRange) !== Date.parse(modified))))
+    )
+      rangeHeader = undefined;
+    let range = parseRange(rangeHeader, total);
     if (range === 'unsatisfiable') {
-      // 起点越界：RFC 9110 要求 416 + Content-Range: bytes */<total>
-      stream.destroy();
       res.writeHead(416, {
+        ...headers,
+        'cache-control': 'private, no-store',
         'content-range': `bytes */${total}`,
         'content-length': 0,
-        'accept-ranges': 'bytes',
       });
       res.end();
       return;
     }
-    if (range) {
-      // 命中区间：只读这一段，回 206
-      const { start, end } = range;
-      res.writeHead(206, {
-        'content-type': contentType,
-        'content-length': end - start + 1,
-        'content-range': `bytes ${start}-${end}/${total}`,
-        'accept-ranges': 'bytes',
-        'cache-control': 'public, max-age=3600',
-      });
-      const ranged = createReadStream(file, { start, end });
-      ranged.on('error', () => res.destroy());
-      res.on('close', () => ranged.destroy());
-      stream.destroy(); // 原来的整份流不再需要
-      ranged.pipe(res);
-      return;
-    }
-    res.writeHead(200, {
-      'content-type': contentType,
-      'content-length': total,
-      'accept-ranges': 'bytes',
-      'cache-control': 'public, max-age=3600',
+    if (video && range?.start === 0 && range.end === total - 1) range = null;
+    res.writeHead(range ? 206 : 200, {
+      ...headers,
+      'content-length': range ? range.end - range.start + 1 : total,
+      ...(range ? { 'content-range': `bytes ${range.start}-${range.end}/${total}` } : {}),
     });
-    stream.pipe(res);
-  });
-  // 读失败（文件被删/权限/被占用）：直接断连，让客户端立刻看到失败，而不是无限等待
-  stream.on('error', () => res.destroy());
-  // 客户端提前断开（快速切动画时高频发生）→ 停读，别把整个文件读完
-  res.on('close', () => stream.destroy());
+    stream = handle.createReadStream({
+      autoClose: false,
+      start: range?.start ?? 0,
+      ...(total > 0 ? { end: range?.end ?? total - 1 } : {}),
+    });
+    const fingerprint = mediaFingerprint(stat);
+    const bodyHash = version && !range ? createHash('sha256') : undefined;
+    const expected = range ? range.end - range.start + 1 : total;
+    let received = 0;
+    let pending: Buffer | undefined;
+    // Hold only the final chunk until same-fd fstat (and full-body SHA) confirms no in-place
+    // mutation. A failed/truncated stream never finishes its declared Content-Length/cache entry.
+    guard = new Transform({
+      transform(chunk: Buffer, _encoding, callback) {
+        received += chunk.length;
+        bodyHash?.update(chunk);
+        if (pending) this.push(pending);
+        pending = chunk;
+        callback();
+      },
+      flush(callback) {
+        void handle
+          .stat({ bigint: true })
+          .then(async (endStat) => {
+            let stable = mediaFingerprint(endStat) === fingerprint;
+            // rename/unlink can change ctime on the still-open OLD inode without changing bytes.
+            // Permit that metadata-only change only when this path no longer names our descriptor.
+            if (
+              !stable &&
+              endStat.dev === stat.dev &&
+              endStat.ino === stat.ino &&
+              endStat.size === stat.size &&
+              endStat.mtimeNs === stat.mtimeNs &&
+              endStat.birthtimeNs === stat.birthtimeNs
+            ) {
+              const named = await pathStat(file, { bigint: true }).catch(() => undefined);
+              stable = !named || named.dev !== stat.dev || named.ino !== stat.ino;
+            }
+            if (received !== expected || !stable || (bodyHash && bodyHash.digest('hex') !== version)) {
+              callback(new Error('media changed during streaming'));
+              return;
+            }
+            if (pending) this.push(pending);
+            callback();
+          })
+          .catch(callback);
+      },
+    });
+    stream.on('error', () => {
+      guard?.destroy();
+      res.destroy();
+    });
+    guard.on('error', () => res.destroy());
+    res.once('finish', release);
+    stream.pipe(guard).pipe(res);
+  } catch {
+    res.destroy();
+  } finally {
+    if (!stream) {
+      await handle.close();
+      res.off('close', onClose);
+    }
+    // Streaming responses release this same FileHandle on finish/close (including cancellation).
+  }
 }
 
 // 配置的读取/校验/合并/保存全部收敛在 ./config（readAllConfig / saveUserConfig，host 自包含实现，
@@ -327,6 +536,7 @@ function sendJson(res: ServerResponse, status: number, obj: unknown, headers: Re
   const body = JSON.stringify(obj);
   res.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
     'content-length': Buffer.byteLength(body),
     ...headers,
   });
@@ -341,7 +551,14 @@ function sendText(res: ServerResponse, status: number, body: string): void {
 
 /** 单次业务路由的应答（WebServer 注册与桌面 Helper 管道共用的同一契约；消费方各自落盘） */
 type RouteResult =
-  | { kind: 'json'; status: number; obj: unknown; headers?: Record<string, string> }
+  | {
+      kind: 'json';
+      status: number;
+      obj: unknown;
+      headers?: Record<string, string>;
+      loadMedia?: () => Promise<Record<string, MediaRevision>>;
+      loadCapabilities?: () => Promise<unknown>;
+    }
   | { kind: 'text'; status: number; body: string }
   | { kind: 'file'; file: string; contentType: string };
 
@@ -862,32 +1079,467 @@ export function apply(ctx: any): void {
   /** 用户动画根：按扩展名取子目录（main-animation/webm 或 main-animation/mov）。 */
   const userRootFor = (ext: string): string => join(thumbUserRoot, animSubdirFor(ext));
 
+  /** 角色项目优先于legacy素材；有独占归属时缺文件绝不借用主素材。 */
+  const animationFile = (root: string, name: string, ext: string, allowMainFallback: boolean): string | undefined => {
+    if (!root || ID_FORBIDDEN.test(root)) return undefined;
+    try {
+      const project = resolveAsset(join(userRoot, 'characters'), root);
+      const legacy = resolveAsset(petConfigDir, root + '-animation');
+      const own =
+        project && existsSync(project) && statSync(project).isDirectory()
+          ? join(project, 'animations')
+          : legacy && existsSync(legacy)
+            ? legacy
+            : undefined;
+      // 真实路径必须仍属于声明的角色，不能只凭“仍在用户根内”接受另一角色的链接。
+      const within = (parent: string, child: string): boolean => {
+        const rel = relative(parent, child);
+        return rel.length > 0 && rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel);
+      };
+      let canonicalOwn: string | undefined;
+      if (own) {
+        canonicalOwn = realpathSync(own);
+        const characters = join(userRoot, 'characters');
+        const canonicalCharacters = existsSync(characters)
+          ? realpathSync(characters)
+          : join(realpathSync(userRoot), 'characters');
+        const expectedProject = join(canonicalCharacters, root);
+        if (project && existsSync(project) && statSync(project).isDirectory()) {
+          if (relative(expectedProject, realpathSync(project)) !== '' || !within(expectedProject, canonicalOwn))
+            return undefined;
+        } else {
+          const expectedLegacy = join(realpathSync(petConfigDir), root + '-animation');
+          if (
+            relative(expectedLegacy, canonicalOwn) !== '' &&
+            relative(join(expectedProject, 'animations'), canonicalOwn) !== ''
+          )
+            return undefined;
+        }
+      }
+      const candidates = own
+        ? [resolveExisting(own, name)]
+        : allowMainFallback
+          ? [resolveExisting(userRootFor(ext), name), resolveExisting(assetRootFor(ext), name)]
+          : [];
+      for (const file of candidates) {
+        if (!file) continue;
+        try {
+          const real = realpathSync(file);
+          const roots = [userRoot, join(PACKAGE_ROOT, 'assets')].filter(existsSync).map((dir) => realpathSync(dir));
+          if (
+            statSync(file).isFile() &&
+            roots.some((dir) => within(dir, real)) &&
+            (!canonicalOwn || within(canonicalOwn, real))
+          )
+            return file;
+        } catch {
+          /* 消失或不可读的资源不是可用预览 */
+        }
+      }
+      return undefined;
+    } catch {
+      return undefined;
+    }
+  };
+
+  let capabilityScanActive = false;
+  /** Own configured assets only. No hashing, no media-map inference, and no work inside configQueue. */
+  const roleInventory = async (snapshot: Readonly<Record<string, Record<string, unknown>>>, signal?: AbortSignal) => {
+    type Asset = { state: 'present' | 'missing' | 'unknown'; bytes?: number };
+    const entries: Record<
+      string,
+      ReturnType<typeof roleDeclarations> & { assets: Record<string, Record<string, Asset>> }
+    > = Object.create(null);
+    const busy = capabilityScanActive;
+    if (!busy) capabilityScanActive = true;
+    const deadline = Date.now() + 1500;
+    let probes = 0;
+    let records = 0;
+    let pendingStats = 0;
+    let scanFinished = false;
+    const releaseSlot = (): void => {
+      if (!busy && scanFinished && pendingStats === 0) capabilityScanActive = false;
+    };
+    let complete = !busy;
+    let entryCount = 0;
+    const statWithinBudget = (file: string) =>
+      new Promise<import('node:fs').Stats | null>((done) => {
+        let finished = false;
+        const finish = (value: import('node:fs').Stats | null): void => {
+          if (finished) return;
+          finished = true;
+          clearTimeout(timer);
+          signal?.removeEventListener('abort', onAbort);
+          done(value);
+        };
+        const onAbort = () => finish(null);
+        const timer = setTimeout(onAbort, Math.max(1, deadline - Date.now()));
+        signal?.addEventListener('abort', onAbort, { once: true });
+        if (signal?.aborted) {
+          finish(null);
+          return;
+        }
+        pendingStats++;
+        void pathStat(file).then(
+          (info) => {
+            pendingStats--;
+            finish(info);
+            releaseSlot();
+          },
+          () => {
+            pendingStats--;
+            finish(null);
+            releaseSlot();
+          },
+        );
+      });
+    try {
+      for (const [entry, conf] of Object.entries(snapshot)) {
+        if (++entryCount > 128) {
+          complete = false;
+          break;
+        }
+        const declared = roleDeclarations(conf.animations);
+        const assets: Record<string, Record<string, Asset>> = Object.create(null);
+        entries[entry] = { ...declared, assets };
+        if (declared.truncated) complete = false;
+        const pets = Array.isArray(conf.pets) ? conf.pets : [];
+        if (pets.length > 128) complete = false;
+        const roots = new Set<string>();
+        for (const pet of pets.slice(0, 128)) {
+          if (!isPlainObject(pet)) continue;
+          const root = typeof pet.assetRoot === 'string' && pet.assetRoot ? pet.assetRoot : entry;
+          if (roots.size < 16 || roots.has(root)) roots.add(root);
+          else complete = false;
+        }
+        if (!roots.size) roots.add(entry);
+        for (const root of roots) {
+          const byName: Record<string, Asset> = Object.create(null);
+          assets[root] = byName;
+          for (const name of declared.names) {
+            if (records++ >= 2048) {
+              complete = false;
+              break;
+            }
+            if (busy || signal?.aborted || Date.now() >= deadline || probes >= 512) {
+              byName[name] = { state: 'unknown' };
+              complete = false;
+              continue;
+            }
+            if (++probes % 8 === 0) await yieldTurn();
+            const file = animationFile(root, name + '.webm', '.webm', root === 'main');
+            if (!file) {
+              byName[name] = { state: 'missing' };
+              continue;
+            }
+            const info = await statWithinBudget(file);
+            if (!info) {
+              byName[name] = { state: 'unknown' };
+              complete = false;
+            } else byName[name] = info.isFile() ? { state: 'present', bytes: info.size } : { state: 'missing' };
+          }
+        }
+      }
+      return {
+        version: 1,
+        scope: 'configured-assets',
+        complete,
+        budget: { maxProbes: 512, maxRecords: 2048, maxDurationMs: 1500, probes },
+        entries,
+      };
+    } finally {
+      scanFinished = true;
+      releaseSlot();
+    }
+  };
+
+  const mediaRevisions = new MediaRevisions();
+
+  let mediaScanActive = false;
+  /** Optional scan of an already captured snapshot, NEVER inside the config queue. */
+  const petMedia = async (
+    config: Readonly<Record<string, Record<string, unknown>>>,
+    signal?: AbortSignal,
+  ): Promise<Record<string, MediaRevision>> => {
+    const media: Record<string, MediaRevision> = Object.create(null);
+    // Keep one cold hash slot available for foreground video. A detached slow read still owns
+    // this scan slot until its descriptor closes, rather than spawning more abandoned scans.
+    if (mediaScanActive || signal?.aborted) return media;
+    mediaScanActive = true;
+    const controller = new AbortController();
+    const cancelled = (): boolean => controller.signal.aborted;
+    const stop = (): void => controller.abort();
+    const stopped = new Promise<Record<string, MediaRevision>>((resolve) => {
+      controller.signal.addEventListener('abort', () => resolve(media), { once: true });
+    });
+    signal?.addEventListener('abort', stop, { once: true });
+    const timer = setTimeout(stop, 5000);
+    timer.unref?.();
+    const scan = async (): Promise<Record<string, MediaRevision>> => {
+      const budget = { remaining: MEDIA_SCAN_BYTES };
+      const seen = new Set<string>();
+      // Bound even missing-file probes; configured but absent assets cannot make a scan unbounded.
+      let probes = 0;
+      for (const [entry, conf] of Object.entries(config)) {
+        if (cancelled()) return media;
+        const animations = conf.animations as Record<string, unknown> | undefined;
+        const names = new Set<string>();
+        let values = 0;
+        const add = (value: unknown, depth = 0): void => {
+          if (names.size >= MAX_MEDIA_ENTRIES || ++values > MAX_MEDIA_ENTRIES * 8) return;
+          if (Array.isArray(value) && depth < 2) {
+            for (const item of value.slice(0, MAX_MEDIA_ENTRIES)) add(item, depth + 1);
+          } else if (
+            typeof value === 'string' &&
+            value.length > 0 &&
+            value.length <= 255 &&
+            !ID_FORBIDDEN.test(value) &&
+            !/[*?"<>|]/.test(value) &&
+            !value.includes('..')
+          )
+            names.add(value);
+        };
+        for (const key of ['idle', 'turn', 'drag', 'clicks']) add(animations?.[key]);
+        const moves = animations?.moves as { actions?: Array<{ name?: unknown }> } | undefined;
+        for (const action of (moves?.actions ?? []).slice(0, MAX_MEDIA_ENTRIES)) add(action.name);
+        for (const category of ((animations?.categories ?? []) as Array<{ actions?: unknown }>).slice(
+          0,
+          MAX_MEDIA_ENTRIES,
+        ))
+          add(category.actions);
+        for (const pool of Object.values((animations?.events ?? {}) as Record<string, unknown>).slice(
+          0,
+          MAX_MEDIA_ENTRIES,
+        ))
+          add(pool);
+        for (const suite of (Array.isArray(animations?.sleep) ? animations.sleep : []).slice(0, 32)) {
+          if (!suite || typeof suite !== 'object' || Array.isArray(suite)) continue;
+          const stages = suite as Record<string, unknown>;
+          add(stages.start);
+          add(stages.loop);
+          add(stages.end);
+        }
+        for (const pet of (Array.isArray(conf.pets) ? conf.pets : []) as Record<string, unknown>[]) {
+          const root = typeof pet.assetRoot === 'string' && pet.assetRoot ? pet.assetRoot : entry;
+          for (const name of names)
+            for (const ext of ['.webm', '.mov']) {
+              const url = `${ROUTE_PREFIX}/thumb/${encodeURIComponent(root)}/${encodeURIComponent(name)}${ext}`;
+              if (seen.has(url)) continue;
+              seen.add(url);
+              if (cancelled() || ++probes > MAX_MEDIA_ENTRIES * 4 || Object.keys(media).length >= MAX_MEDIA_ENTRIES)
+                return media;
+              if (probes % 8 === 0) await yieldTurn();
+              if (cancelled()) return media;
+              const file = animationFile(root, name + ext, ext, root === 'main');
+              if (!file) continue;
+              try {
+                const handle = await open(file, 'r');
+                try {
+                  if (cancelled()) return media;
+                  const stat = await handle.stat({ bigint: true });
+                  const version = await mediaRevisions.version(file, handle, stat, budget, cancelled);
+                  if (!cancelled() && version)
+                    media[url] = { version, size: Number(stat.size), contentType: MIME[ext] };
+                } finally {
+                  await handle.close();
+                }
+              } catch {
+                /* optional metadata must never break config */
+              }
+            }
+        }
+      }
+      return media;
+    };
+    const scanning = scan()
+      .catch(() => media)
+      .finally(() => {
+        mediaScanActive = false;
+      });
+    try {
+      // An uncancellable OS read may finish later, but must not hold the metadata response or
+      // config queue hostage. Its finally still closes its own fd and releases its hash slot.
+      return await Promise.race([scanning, stopped]);
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', stop);
+      stop();
+    }
+  };
+
+  const petPreviews = (
+    config: Readonly<Record<string, Record<string, unknown>>>,
+  ): Record<string, { url: string; assetRoot: string; name: string } | null> => {
+    const out: Record<string, { url: string; assetRoot: string; name: string } | null> = Object.create(null);
+    for (const [entry, conf] of Object.entries(config)) {
+      const animations = conf.animations as { idle?: unknown[] } | undefined;
+      const idle = Array.isArray(animations?.idle) ? animations.idle : [];
+      const name = idle.find(
+        (value): value is string =>
+          typeof value === 'string' &&
+          value.length > 0 &&
+          !ID_FORBIDDEN.test(value) &&
+          !/[*?"<>|]/.test(value) &&
+          !value.includes('..'),
+      );
+      for (const pet of (Array.isArray(conf.pets) ? conf.pets : []) as Record<string, unknown>[]) {
+        const key = JSON.stringify([entry, String(pet.id)]);
+        out[key] = null;
+        const assetRoot = typeof pet.assetRoot === 'string' && pet.assetRoot ? pet.assetRoot : entry;
+        if (!name || !animationFile(assetRoot, name + '.webm', '.webm', assetRoot === 'main')) continue;
+        out[key] = {
+          assetRoot,
+          name,
+          url: `${ROUTE_PREFIX}/thumb/${encodeURIComponent(assetRoot)}/${encodeURIComponent(name)}.webm`,
+        };
+      }
+    }
+    return out;
+  };
+
   // 配置请求覆盖完整「读 → 改 → 写」：下一次更新必须读到前一次写完之后的内容，否则两次并发
   // 保存会各自读到同一份旧配置、最后写入的那次把另一次整份覆盖掉（用户表现为"改了 A 丢了 B"）。
-  // GET /config 同样排队：写入尚未落盘时读会看到旧内容（甚至空文件）而回退内置默认。
-  // 排队范围刻意只含配置读写与 pet-display（它同样改配置），其余路由不受影响、不互相阻塞。
+  // GET /config 与 /config/meta 的配置快照同样排队，避免写入尚未落盘时读到半份配置。
+  // meta 可选素材扫描必须在快照返回、队列释放之后执行，冷哈希不能阻塞配置读写。
   let configQueue: Promise<void> = Promise.resolve();
 
   /** 单次业务路由(WebServer 注册 → HTTP 落盘 / 桌面 Helper 管道 → scheme 应答,共用同一份实现):
    *  输入只需 rawUrl(/dsh-pet-7340/... + 查询) + method + body 文本;返回 RouteResult(JSON/文本/文件),
    *  消费方各自落盘——业务逻辑只有一份,两端天然一致(硬契约:浏览器/桌面行为严格对齐)。 */
-  const handlePetRoute = async (rawUrl: string, method: string, body?: string): Promise<RouteResult> => {
+  const handlePetRoute = async (
+    rawUrl: string,
+    method: string,
+    body?: string,
+    signal?: AbortSignal,
+  ): Promise<RouteResult> => {
     const url = new URL(rawUrl, 'http://localhost');
     const rest = decodeURIComponent(url.pathname.slice(ROUTE_PREFIX.length + 1));
-    const run = (): Promise<RouteResult> => dispatchPetRoute(url, rest, method, body);
-    if (rest === 'config' || rest === 'config/file' || rest === 'pet-display') {
+    const run = (): Promise<RouteResult> => dispatchPetRoute(url, rest, method, body, signal);
+    if (
+      rest === 'config' ||
+      rest === 'config/meta' ||
+      rest === 'config/file' ||
+      rest === 'config/entry' ||
+      rest === 'config/capabilities' ||
+      rest === 'pet-display' ||
+      rest === 'pet-update' ||
+      rest === 'pet-clone' ||
+      rest === 'pet-clone-remove'
+    ) {
       const pending = configQueue.then(run, run);
       // 队列自身永不 reject：一次失败不能让后续请求全部挂掉
       configQueue = pending.then(
         () => undefined,
         () => undefined,
       );
-      return pending;
+      const result = await pending;
+      if (result.kind === 'json' && result.loadMedia && isPlainObject(result.obj)) {
+        const loadMedia = result.loadMedia;
+        delete result.loadMedia;
+        result.obj.media = await loadMedia().catch(() => ({}));
+      }
+      if (result.kind === 'json' && result.loadCapabilities) {
+        const load = result.loadCapabilities;
+        delete result.loadCapabilities;
+        result.obj = await load().catch(() => ({
+          version: 1,
+          scope: 'configured-assets',
+          complete: false,
+          budget: { maxProbes: 512, maxRecords: 2048, maxDurationMs: 1500, probes: 0 },
+          entries: {},
+          reason: 'unavailable',
+        }));
+      }
+      return result;
     }
     return run();
   };
 
-  const dispatchPetRoute = async (url: URL, rest: string, method: string, body?: string): Promise<RouteResult> => {
+  const dispatchPetRoute = async (
+    url: URL,
+    rest: string,
+    method: string,
+    body?: string,
+    signal?: AbortSignal,
+  ): Promise<RouteResult> => {
+    if (rest === 'config/capabilities') {
+      if (method !== 'GET') return { kind: 'json', status: 405, obj: { error: 'method not allowed' } };
+      try {
+        const snapshot = readAllConfig(configPaths);
+        return { kind: 'json', status: 200, obj: {}, loadCapabilities: () => roleInventory(snapshot, signal) };
+      } catch {
+        return { kind: 'json', status: 500, obj: { error: '角色配置暂不可读取' } };
+      }
+    }
+
+    // Entry-only patch: clone instances share weights; never rebuild their pets or advanced fields.
+    if (rest === 'config/entry') {
+      if (method !== 'PUT') return { kind: 'json', status: 405, obj: { error: 'method not allowed' } };
+      let input: unknown;
+      try {
+        input = JSON.parse(body ?? '');
+      } catch {
+        return { kind: 'json', status: 400, obj: { error: 'invalid JSON' } };
+      }
+      if (
+        !isPlainObject(input) ||
+        Object.keys(input).length !== 2 ||
+        Object.keys(input).some((key) => key !== 'entry' && key !== 'animationWeights') ||
+        typeof input.entry !== 'string' ||
+        !input.entry ||
+        input.entry.length > 128 ||
+        ID_FORBIDDEN.test(input.entry)
+      ) {
+        return { kind: 'json', status: 400, obj: { error: 'expected only entry and animationWeights' } };
+      }
+      const weights = parseEditedAnimationWeights(input.animationWeights);
+      if (!weights) return { kind: 'json', status: 400, obj: { error: '权重须为0..100数字且合计不超过100' } };
+      const entry = input.entry;
+      try {
+        const config = readAllConfig(configPaths);
+        if (!Object.prototype.hasOwnProperty.call(config, entry))
+          return { kind: 'json', status: 404, obj: { error: 'unknown entry' } };
+        if (entry === 'main' && userConfigUnparsable(configPaths)) {
+          return { kind: 'json', status: 409, obj: { error: '配置损坏，未保存权重' } };
+        }
+        const file =
+          entry === 'main'
+            ? { path: userConfigPath, raw: readUserConfig(configPaths) }
+            : readPetConfigEntry(configPaths, entry);
+        if (!file || (entry !== 'main' && !file.raw))
+          return { kind: 'json', status: 404, obj: { error: 'unknown entry' } };
+        // The registered entry path is the only writable target. A linked config cannot redirect it.
+        if (
+          existsSync(file.path) &&
+          relative(join(realpathSync(dirname(file.path)), basename(file.path)), realpathSync(file.path)) !== ''
+        ) {
+          return { kind: 'json', status: 409, obj: { error: '配置路径不是独立文件，未保存权重' } };
+        }
+        const previousWeights = isPlainObject(file.raw?.animationWeights) ? file.raw.animationWeights : {};
+        const next = { ...(file.raw ?? {}), animationWeights: { ...previousWeights, ...weights } };
+        await mkdir(dirname(file.path), { recursive: true });
+        const parent = realpathSync(dirname(file.path));
+        const target = join(parent, basename(file.path));
+        const temporary = join(parent, '.' + basename(file.path) + '.entry-weights-' + randomUUID());
+        const mode = existsSync(target) ? statSync(target).mode & 0o777 : 0o600;
+        const handle = await open(temporary, 'wx', mode);
+        try {
+          await writeFile(handle, JSON.stringify(next, null, 2) + '\n', 'utf8');
+          await handle.sync();
+          await handle.close();
+          // target is the checked canonical parent plus the registered entry basename, never caller input.
+          await rename(temporary, target);
+        } finally {
+          await handle.close().catch(() => {});
+          await unlink(temporary).catch(() => {});
+        }
+        void syncDesktop();
+        return { kind: 'json', status: 200, obj: { ok: true, entry, animationWeights: weights } };
+      } catch {
+        return { kind: 'json', status: 500, obj: { error: '角色配置暂不可读写' } };
+      }
+    }
+
     // 成品配置：/dsh-pet-7340/config（GET 读取合并成品 / PUT 保存用户层 / POST 同步内置默认）
     if (rest === 'config') {
       if (method === 'GET') {
@@ -1183,13 +1835,39 @@ export function apply(ctx: any): void {
 
     // 配置文件路径 + 存储位置清单（设置页「高级配置」与「卸载与存储」展示用）
     if (rest === 'config/meta') {
+      if (method !== 'GET') return { kind: 'json', status: 405, obj: { error: 'method not allowed' } };
+      let snapshot: Record<string, Record<string, unknown>>;
+      try {
+        snapshot = readAllConfig(configPaths);
+      } catch {
+        snapshot = {};
+      }
+      const roleWeights: Record<string, { source: string; editable: boolean }> = Object.create(null);
+      for (const entry of Object.keys(snapshot)) {
+        const raw = entry === 'main' ? readUserConfig(configPaths) : readPetConfigEntry(configPaths, entry)?.raw;
+        const own = raw?.animationWeights;
+        const overridden =
+          isPlainObject(own) &&
+          ['idle', 'turn', 'move'].every((key) => {
+            const value = Number(own[key]);
+            return Number.isFinite(value) && value >= 0;
+          });
+        roleWeights[entry] = {
+          source: overridden ? (entry === 'main' ? 'main-override' : 'role-override') : 'builtin',
+          editable: true,
+        };
+      }
       return {
         kind: 'json',
         status: 200,
+        loadMedia: () => petMedia(snapshot, signal),
         obj: {
+          features: { entryWeights: true, roleCapabilities: true },
+          roleWeights,
           user: userConfigPath,
           default: join(PACKAGE_ROOT, 'assets', 'config.jsonc'),
           animations: thumbUserRoot,
+          previews: petPreviews(snapshot),
           memes: memesUserRoot,
           // 全部落盘位置（本包用户数据 / Electron 运行时 / 桌面端缓存 / 下载缓存 / 插件本体）：
           // 前两条直接传真实写入方的路径，不在这里重拼目录名
@@ -1495,17 +2173,13 @@ export function apply(ctx: any): void {
       return { kind: 'text', status: 400, body: 'dsh-pet: unsupported animation format (expected .webm or .mov)' };
     }
     // 素材归属（按是否存在该宠物的独立素材目录判定，绝不静默混用）：
-    //   - 存在 `pet/<petId>-animation/`（pet pack 宠物，URL 段 = 素材根 assetRoot）：
+    //   - 优先 characters/<petId>/animations，其次 pet/<petId>-animation/（URL 段 = 素材根）：
     //     只查自己的目录，查不到即 404 显式报错——绝不回落别的素材
     //   - 不存在（**所有主配置宠物**：main 及用户添加的任意多只，共用全局动画池）：
     //     主素材链——用户 main-animation/<ext 子目录> 优先，其次包内 assets/<ext 子目录>
     // extraAnimDir 必须先过 resolveAsset：petId 是解码后的 URL 段，Windows 上 %5C 解出的
     // 反斜杠不会被 rest.split('/') 切开，直接 join 会让 `..\..\x` 逃出用户根读盘。
-    const extraAnimDir = resolveAsset(petConfigDir, petId + '-animation');
-    const file =
-      extraAnimDir !== undefined && existsSync(extraAnimDir)
-        ? resolveExisting(extraAnimDir, fileName)
-        : (resolveExisting(userRootFor(ext), fileName) ?? resolveExisting(assetRootFor(ext), fileName));
+    const file = animationFile(petId, fileName, ext, true);
     if (file === undefined) return { kind: 'text', status: 404, body: 'dsh-pet: asset not found' };
     return { kind: 'file', file, contentType: MIME[ext] ?? 'application/octet-stream' };
   };
@@ -1516,18 +2190,28 @@ export function apply(ctx: any): void {
         kind: 'prefix',
         path: ROUTE_PREFIX,
         handler: async (req: IncomingMessage, res: ServerResponse) => {
+          const controller = new AbortController();
+          // IncomingMessage 'close' also fires after an ordinary complete GET request body.
+          // Only RESPONSE close means this client can no longer consume optional metadata.
+          const onClose = (): void => controller.abort();
+          res.once('close', onClose);
+          if (res.destroyed || res.writableEnded) controller.abort();
           try {
             const body = req.method === 'PUT' || req.method === 'POST' ? await readBody(req) : undefined;
-            const result = await handlePetRoute(req.url ?? '/', req.method ?? 'GET', body);
+            const result = await handlePetRoute(req.url ?? '/', req.method ?? 'GET', body, controller.signal);
+            if (res.destroyed || res.writableEnded) return;
             if (result.kind === 'json') sendJson(res, result.status, result.obj, result.headers);
             else if (result.kind === 'text') sendText(res, result.status, result.body);
             else
               // range 头原样透传：视频播放中途会按 Range 补数据，忽略它会让播放器拼错位、提前 ended。
               // 用可选链读取：宿主一定给 headers，但路由测试桩只提供 method/url/on，缺 headers 时
               // 不得抛错（否则整条素材路由 500）。
-              sendFile(res, result.file, result.contentType, req.headers?.range);
+              await sendFile(req, res, result.file, result.contentType, mediaRevisions);
           } catch (e) {
-            sendJson(res, 500, { error: e instanceof Error ? e.message : String(e) });
+            if (!res.destroyed && !res.writableEnded)
+              sendJson(res, 500, { error: e instanceof Error ? e.message : String(e) });
+          } finally {
+            res.off('close', onClose);
           }
         },
       }),

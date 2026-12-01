@@ -62,8 +62,8 @@ describe('桌面端「重载配置」—— 菜单 → 宿主重启 Helper', () 
     const calls = host.match(/void syncDesktop\(\)/g) ?? [];
     assert.equal(
       calls.length,
-      6,
-      'PUT /config、POST /config、PUT /config/file、POST /reload、POST /pet-clone、POST /pet-size 都应走 syncDesktop()',
+      7,
+      'PUT /config、POST /config、PUT /config/file、PUT /config/entry、POST /reload、POST /pet-clone、POST /pet-size 都应走 syncDesktop()',
     );
   });
 

@@ -291,6 +291,16 @@ describe('浏览器页形态 —— /pet 托管（同一份 runtime/electron-hel
     assert.match(page.body(), /src="\.\/settings\.js"/);
   });
 
+  test('角色控件与诊断脚本以实际JS资源安全托管', async () => {
+    const listener = createRequestListener({ routes: [], logger: silent, webRoot: HELPER_WEB_ROOT });
+    for (const name of ['role-settings.js', 'diagnostics.js']) {
+      const response = await settled(call(listener, '/pet/' + name));
+      assert.equal(response.status, 200, name);
+      assert.match(String(response.headers['content-type']), /javascript/);
+      assert.ok(response.body().length > 0);
+    }
+  });
+
   test('白名单之外一律 404（目录穿越与任意文件都不放行）', () => {
     const listener = createRequestListener({ routes: [], logger: silent, webRoot: HELPER_WEB_ROOT });
     for (const path of [

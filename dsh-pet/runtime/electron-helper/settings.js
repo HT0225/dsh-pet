@@ -34,8 +34,345 @@ let meta = null;
 let draft = null;
 let dirty = false;
 let loading = false;
+let roleControls = null;
+let diagnosticsPanel = null;
+const hasDirty = () => dirty || !!roleControls?.isDirty();
+// 仅属于页面的视图状态，不写入配置。切换宠物/分区不会重建草稿或触发保存。
+let selectedPetIndex = 0;
+let selectedPetGroup = 'basic';
 
 const $ = (selector) => document.querySelector(selector);
+
+function selectSettingsPanel(id) {
+  pausePetPreviews();
+  for (const panel of document.querySelectorAll('.settings-panel')) panel.hidden = panel.id !== id;
+  for (const button of document.querySelectorAll('[data-panel]')) {
+    button.setAttribute('aria-pressed', String(button.dataset.panel === id));
+  }
+  if (id === 'sec-roles') syncRoleView();
+  window.scrollTo({ top: 0 });
+}
+
+function syncRoleView() {
+  const picker = $('#role-picker');
+  if (!picker || !draft) return;
+  picker.textContent = '';
+  for (const index of petViewIndices()) {
+    const pet = draft.pets[index];
+    picker.append(
+      el('option', { value: String(index), text: (pet.name || pet.id) + ' [' + pet._entry + '] / ' + pet.id }),
+    );
+  }
+  picker.value = String(selectedPetIndex);
+  const pet = draft.pets[selectedPetIndex];
+  if (pet) roleControls?.select(pet._entry, pet);
+}
+
+function resetRoleControls() {
+  const root = $('#role-controls');
+  if (!root) return;
+  try {
+    if (roleControls) roleControls.reset({ config: merged, meta });
+    else if (globalThis.PetRoleSettings) {
+      roleControls = globalThis.PetRoleSettings.mount(root, {
+        config: merged,
+        meta,
+        request: api,
+        onDirty: () => {
+          const pending = hasDirty();
+          setStatus(pending ? '有未保存的修改' : '角色动作修改已撤销', pending ? 'dirty' : '');
+          $('#btn-save').disabled = loading || !pending;
+        },
+      });
+    } else root.textContent = '角色动作控件尚不可用，请刷新页面。';
+  } catch {
+    root.textContent = '角色动作控件尚不可用，请刷新页面。';
+  }
+}
+
+function syncPetView() {
+  for (const [index, card] of [...$('#pet-list').children].entries()) {
+    card.hidden = index !== selectedPetIndex;
+    for (const section of card.querySelectorAll('[data-pet-section]')) {
+      section.hidden = section.dataset.petSection !== selectedPetGroup;
+    }
+    for (const button of card.querySelectorAll('[data-pet-group]')) {
+      button.setAttribute('aria-pressed', String(button.dataset.petGroup === selectedPetGroup));
+    }
+  }
+  for (const button of $('#pet-nav').querySelectorAll('[data-pet-index]')) {
+    button.setAttribute('aria-pressed', String(Number(button.dataset.petIndex) === selectedPetIndex));
+  }
+  $('#pet-picker').value = String(selectedPetIndex);
+  pausePetPreviews();
+  const mobile = $('#pet-mobile-preview');
+  mobile.textContent = '';
+  if (draft.pets[selectedPetIndex]) {
+    const pet = draft.pets[selectedPetIndex],
+      indices = petViewIndices();
+    const frame = petPreview(pet, 'mobile');
+    frame.tabIndex = 0;
+    bindPreviewPlayback(frame, frame);
+    mobile.append(frame, petOrderButtons(pet, selectedPetIndex, indices.indexOf(selectedPetIndex), indices.length));
+  }
+  syncRoleView();
+}
+
+function selectPet(index) {
+  if (!draft || !draft.pets[index]) return;
+  selectedPetIndex = index;
+  syncPetView();
+  window.scrollTo({ top: 0 });
+}
+
+const PET_ORDER_KEY = 'dsh-pet-role-order-v1';
+const petIdentities = new WeakMap();
+const previewCache = new Map();
+const previewIdentities = new WeakMap();
+const previewPlayback = new WeakMap();
+let petOrderPersistent = true;
+let petOrder = readPetOrder();
+function readPetOrder() {
+  try {
+    const rows = JSON.parse(localStorage.getItem(PET_ORDER_KEY) || '[]');
+    return Array.isArray(rows) ? rows.filter((x) => typeof x === 'string') : [];
+  } catch {
+    petOrderPersistent = false;
+    return [];
+  }
+}
+function petViewKey(pet) {
+  if (!petIdentities.has(pet)) petIdentities.set(pet, JSON.stringify([pet._entry, pet.id]));
+  return petIdentities.get(pet);
+}
+function petViewIndices() {
+  return draft.pets
+    .map((pet, index) => ({ index, rank: petOrder.indexOf(petViewKey(pet)) }))
+    .sort((a, b) => (a.rank < 0 ? Infinity : a.rank) - (b.rank < 0 ? Infinity : b.rank) || a.index - b.index)
+    .map((row) => row.index);
+}
+function movePetView(index, delta) {
+  const indices = petViewIndices();
+  const at = indices.indexOf(index),
+    next = at + delta;
+  if (at < 0 || next < 0 || next >= indices.length) return;
+  [indices[at], indices[next]] = [indices[next], indices[at]];
+  petOrder = indices.map((i) => petViewKey(draft.pets[i]));
+  try {
+    localStorage.setItem(PET_ORDER_KEY, JSON.stringify(petOrder));
+    petOrderPersistent = true;
+  } catch {
+    petOrderPersistent = false;
+  }
+  renderPetNavigation();
+}
+function previewFor(pet) {
+  return meta?.previews?.[previewIdentities.get(pet) || petViewKey(pet)] || null;
+}
+function pausePetPreviews() {
+  for (const { video } of previewCache.values()) {
+    const playback = previewPlayback.get(video);
+    if (playback) playback.hovered = playback.focused = false;
+    video?.pause();
+  }
+}
+function disposePetPreview(cached) {
+  cached.disposed = true;
+  cached.binding?.cancelPending();
+  if (cached.video) globalThis.PetMediaCache?.release(cached.video);
+  cached.video?.pause();
+  cached.video?.removeAttribute('src');
+  cached.video?.load();
+  cached.frame?.remove();
+}
+function prunePetPreviews() {
+  const live = new Set(draft.pets.flatMap((pet) => ['desktop', 'mobile'].map((slot) => petViewKey(pet) + '/' + slot)));
+  for (const [key, cached] of previewCache) {
+    if (live.has(key)) continue;
+    disposePetPreview(cached);
+    previewCache.delete(key);
+  }
+}
+function petPreview(pet, slot) {
+  const info = previewFor(pet);
+  const key = petViewKey(pet) + '/' + slot;
+  let url = null;
+  let revision = null;
+  try {
+    const candidate = new URL(info.url, location.origin);
+    if (candidate.origin === location.origin && candidate.pathname.startsWith('/dsh-pet-7340/thumb/')) {
+      url = candidate.href;
+      const version = meta?.media?.[candidate.pathname]?.version;
+      if (typeof version === 'string' && /^[a-f0-9]{64}$/i.test(version)) revision = version.toLowerCase();
+    }
+  } catch {
+    /* 旧服务/无有效预览：不推测版本，也不借用主宠预览。 */
+  }
+  let cached = previewCache.get(key);
+  if (!cached || cached.url !== url || cached.revision !== revision) {
+    if (cached) disposePetPreview(cached);
+    const frame = el('span', { class: 'pet-preview' });
+    const note = el('span', {
+      class: 'preview-note',
+      text: url ? '悬停预览' : meta?.previews ? '暂无专属预览' : '服务器暂无预览信息',
+    });
+    let video = null;
+    let binding = null;
+    if (url) {
+      video = el('video', {
+        muted: '',
+        loop: '',
+        playsinline: '',
+        preload: 'metadata',
+        'aria-label': (pet.name || pet.id) + '待机预览',
+      });
+      video.muted = true;
+      video.addEventListener('error', () => {
+        // 缓存层在捕获阶段处理一次回退；到这里代表最终失败。
+        video.pause();
+        video.hidden = true;
+        note.textContent = '预览失败，仍可编辑';
+      });
+      if (globalThis.PetMediaCache && typeof globalThis.PetMediaCache.bind === 'function') {
+        binding = globalThis.PetMediaCache.bind(video, url, {
+          // The record survives confirmed ID/key migration; disposal, not its old key, invalidates it.
+          isCurrent: () => cached?.video === video && !cached.disposed,
+        });
+      } else {
+        video.src = url;
+      }
+      frame.append(video);
+    }
+    frame.append(note);
+    cached = { frame, video, url, revision, binding };
+    previewCache.set(key, cached);
+  }
+  if (cached.video) cached.video.setAttribute('aria-label', (pet.name || pet.id) + '待机预览');
+  return cached.frame;
+}
+globalThis.addEventListener?.('resize', () => {
+  pausePetPreviews();
+  if (draft) syncPetView();
+});
+const boundPreviewTargets = new WeakSet();
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) pausePetPreviews();
+});
+function bindPreviewPlayback(target, frame) {
+  if (boundPreviewTargets.has(target)) return;
+  boundPreviewTargets.add(target);
+  const video = frame.querySelector('video');
+  if (!video) return;
+  const playback = { hovered: false, focused: false, sync: null };
+  playback.sync = () => {
+    // A cached video can move to a newly rendered button. Detached old targets
+    // must not revive playback, nor may a late async source assignment do so.
+    if (previewPlayback.get(video) !== playback) return;
+    const visible = (node) => node.isConnected && !node.closest('[hidden]') && node.getClientRects().length > 0;
+    if (
+      (playback.hovered || playback.focused) &&
+      !document.hidden &&
+      !$('#sec-pets').hidden &&
+      !video.hidden &&
+      visible(target) &&
+      visible(frame) &&
+      video.readyState >= 2
+    )
+      video.play().catch(() => {});
+    else video.pause();
+  };
+  if (!previewPlayback.has(video)) {
+    video.addEventListener('loadeddata', () => previewPlayback.get(video)?.sync());
+  }
+  previewPlayback.set(video, playback);
+  target.addEventListener('mouseenter', () => {
+    playback.hovered = true;
+    playback.sync();
+  });
+  target.addEventListener('focusin', () => {
+    playback.focused = true;
+    playback.sync();
+  });
+  target.addEventListener('mouseleave', () => {
+    playback.hovered = false;
+    playback.sync();
+  });
+  target.addEventListener('focusout', (e) => {
+    if (!target.contains(e.relatedTarget)) {
+      playback.focused = false;
+      playback.sync();
+    }
+  });
+}
+function petOrderButtons(pet, index, position, total) {
+  const name = pet.name || pet.id || '未命名';
+  return el(
+    'span',
+    { class: 'pet-order-buttons' },
+    el('button', {
+      type: 'button',
+      class: 'btn small',
+      'aria-label': '上移 ' + name,
+      text: '↑',
+      disabled: position === 0 ? '' : undefined,
+      onclick: () => movePetView(index, -1),
+    }),
+    el('button', {
+      type: 'button',
+      class: 'btn small',
+      'aria-label': '下移 ' + name,
+      text: '↓',
+      disabled: position === total - 1 ? '' : undefined,
+      onclick: () => movePetView(index, 1),
+    }),
+  );
+}
+function renderPetNavigation() {
+  prunePetPreviews();
+  $('#pet-order-note').textContent = petOrderPersistent
+    ? '上下调整仅改变列表显示，排序仅保存在此浏览器，不会同步到其他设备。'
+    : '浏览器存储不可用：本次排序仅临时保留，配置仍可编辑。';
+  $('#pet-order-note').textContent += ' 预览使用已保存的素材，修改素材目录并保存后更新。';
+  const nav = $('#pet-nav');
+  const picker = $('#pet-picker');
+  nav.textContent = '';
+  picker.textContent = '';
+  $('#pet-count').textContent = String(draft.pets.length) + ' 只';
+  pausePetPreviews();
+  const indices = petViewIndices();
+  indices.forEach((index, position) => {
+    const pet = draft.pets[index];
+    const name = pet.name || pet.id || '（未命名）';
+    const display = pet.display === 'none' ? '已隐藏' : '显示中';
+    const choice = el(
+      'button',
+      {
+        type: 'button',
+        class: 'pet-choice',
+        'data-pet-index': String(index),
+        'aria-controls': 'pet-editor-' + index,
+        'aria-pressed': String(index === selectedPetIndex),
+        onclick: () => selectPet(index),
+      },
+      petPreview(pet, 'desktop'),
+      el(
+        'span',
+        { class: 'pet-choice-text' },
+        el('strong', { text: name }),
+        el('small', { text: (pet._entry === 'main' ? '主配置' : '角色项目') + ' · ' + display }),
+      ),
+    );
+    bindPreviewPlayback(choice, choice.querySelector('.pet-preview'));
+    nav.append(el('div', { class: 'pet-nav-row' }, choice, petOrderButtons(pet, index, position, indices.length)));
+    picker.append(el('option', { value: String(index), text: name + ' · ' + display }));
+    const card = $('#pet-list').children[index];
+    if (card) {
+      card.querySelector('.pet-head b').textContent = name;
+      card.querySelector('.pet-head .id').textContent = pet.id;
+    }
+  });
+  syncPetView();
+}
 
 /** 建元素：props.class/text/on*（事件），其余原样 setAttribute */
 // 菜单默认清单/默认外观 —— 与 src/shared/types.ts 的 DEFAULT_MENU_ITEMS / DEFAULT_MENU_STYLE
@@ -56,6 +393,19 @@ const DEFAULT_MENU_ITEMS = [
 const PET_MODES = ['wander', 'follow', 'idle'];
 const PET_MODE_LABELS = { wander: '自由散步', follow: '跟随鼠标', idle: '原地待机' };
 const DEFAULT_MENU_STYLE = { anim: 'none', fontSize: 13, radius: 8, bg: '#ffffff', fg: '#2b2b2b', hoverBg: '#2b63ff' };
+
+// 保留已有菜单顺序和自定义文字/显隐，只在末尾补缺失的默认 ID。
+function menuItemsOf(value) {
+  const out = [];
+  const seen = new Set();
+  for (const item of [...(Array.isArray(value) ? value : []), ...DEFAULT_MENU_ITEMS]) {
+    const base = DEFAULT_MENU_ITEMS.find((entry) => entry.id === item?.id);
+    if (!base || seen.has(base.id)) continue;
+    seen.add(base.id);
+    out.push({ id: base.id, label: String(item.label || base.label), visible: item.visible !== false });
+  }
+  return out;
+}
 
 function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
@@ -88,8 +438,10 @@ function setBusy(busy) {
     if (node) node.disabled = busy;
   }
   $('#btn-save').textContent = busy ? '保存中…' : '保存';
-  // 忙完回到「未修改就不许点」的口径：load/保存收尾都会走这里，按钮状态只由 dirty 决定
-  $('#btn-save').disabled = busy || !dirty;
+  if ($('#role-controls')) $('#role-controls').inert = busy;
+  if ($('#role-picker')) $('#role-picker').disabled = busy;
+  // 两份草稿独立：只改角色权重时不把普通表单标成已修改。
+  $('#btn-save').disabled = busy || !hasDirty();
 }
 
 function markDirty() {
@@ -136,7 +488,15 @@ async function api(path, options) {
  *  main 条目保存走 PUT /config（原路径）；
  *  文件宠物/角色项目保存走 POST /pet-size、POST /pet-display（逐只写回各自配置文件）。
  *  新增/删除宠物仍只对 main 生效（文件宠物的增删由各自目录管理）。 */
-function deriveDraft() {
+function deriveDraft(confirmIds = false) {
+  const previous =
+    draft?.pets.map((p) => ({
+      entry: p._entry,
+      id: p.id,
+      key: petViewKey(p),
+      preview: previewIdentities.get(p) || petViewKey(p),
+    })) || [];
+  const selected = draft && draft.pets[selectedPetIndex];
   const main = (merged && merged.main) || {};
   const base = Array.isArray(main.pets) ? main.pets.filter((p) => p && p.extra !== true) : [];
   const phys = main.physics && typeof main.physics === 'object' ? main.physics : {};
@@ -158,10 +518,7 @@ function deriveDraft() {
     persona: personaOf(main),
     mode: PET_MODES.includes(p.mode) ? p.mode : p.fixedEnabled === true ? 'idle' : 'wander',
     display: ['web', 'desktop', 'both', 'none'].includes(p.display) ? p.display : 'both',
-    menuItems: DEFAULT_MENU_ITEMS.map((d) => {
-      const m = Array.isArray(p.menuItems) ? p.menuItems.find((x) => x && x.id === d.id) : null;
-      return m ? { id: d.id, label: String(m.label || d.label), visible: m.visible !== false } : { ...d };
-    }),
+    menuItems: menuItemsOf(p.menuItems),
     menuStyle: { ...DEFAULT_MENU_STYLE, ...(p.menuStyle && typeof p.menuStyle === 'object' ? p.menuStyle : {}) },
     position: {
       corner: ['top-left', 'top-right', 'bottom-left', 'bottom-right'].includes(p.position && p.position.corner)
@@ -183,6 +540,7 @@ function deriveDraft() {
           _editable: true,
           id: String(p.id || ''),
           name: String(p.name || p.id || ''),
+          assetRoot: typeof p.assetRoot === 'string' && p.assetRoot ? p.assetRoot : entry,
           size: Number(p.size) || 280,
           balanceEnabled: p.balanceEnabled === true,
           whisperEnabled: p.whisperEnabled === true,
@@ -190,10 +548,7 @@ function deriveDraft() {
           persona: personaOf(conf),
           mode: PET_MODES.includes(p.mode) ? p.mode : p.fixedEnabled === true ? 'idle' : 'wander',
           display: ['web', 'desktop', 'both', 'none'].includes(p.display) ? p.display : 'both',
-          menuItems: DEFAULT_MENU_ITEMS.map((d) => {
-            const m = Array.isArray(p.menuItems) ? p.menuItems.find((x) => x && x.id === d.id) : null;
-            return m ? { id: d.id, label: String(m.label || d.label), visible: m.visible !== false } : { ...d };
-          }),
+          menuItems: menuItemsOf(p.menuItems),
           menuStyle: { ...DEFAULT_MENU_STYLE, ...(p.menuStyle && typeof p.menuStyle === 'object' ? p.menuStyle : {}) },
           position: {
             corner: ['top-left', 'top-right', 'bottom-left', 'bottom-right'].includes(p.position && p.position.corner)
@@ -231,6 +586,42 @@ function deriveDraft() {
       petCollision: phys.petCollision === true,
     },
   };
+  const identityMoves = new Map();
+  const cacheBefore = new Map(previewCache);
+  for (const pet of draft.pets) {
+    const key = JSON.stringify([pet._entry, pet.id]);
+    const old = previous.find((p) => (confirmIds ? p.entry === pet._entry && p.id === pet.id : p.key === key));
+    petIdentities.set(pet, key);
+    previewIdentities.set(pet, meta?.previews?.[key] ? key : old?.preview || key);
+    if (old && old.key !== key) identityMoves.set(old.key, key);
+  }
+  if (identityMoves.size) {
+    // 一次性映射，避免a↔b等循环改名把顺序或视频互相覆盖。
+    petOrder = petOrder.map((value) => identityMoves.get(value) || value);
+    for (const oldKey of identityMoves.keys()) {
+      for (const slot of ['desktop', 'mobile']) previewCache.delete(oldKey + '/' + slot);
+    }
+    for (const [oldKey, newKey] of identityMoves) {
+      for (const slot of ['desktop', 'mobile']) {
+        const cached = cacheBefore.get(oldKey + '/' + slot);
+        if (cached) previewCache.set(newKey + '/' + slot, cached);
+      }
+    }
+    try {
+      localStorage.setItem(PET_ORDER_KEY, JSON.stringify(petOrder));
+    } catch {
+      petOrderPersistent = false;
+    }
+  }
+  prunePetPreviews();
+  const matched = selected
+    ? draft.pets.findIndex((pet) =>
+        confirmIds
+          ? pet._entry === selected._entry && pet.id === selected.id
+          : petViewKey(pet) === petViewKey(selected),
+      )
+    : -1;
+  selectedPetIndex = matched >= 0 ? matched : Math.max(0, Math.min(selectedPetIndex, draft.pets.length - 1));
 }
 
 /** 非 main 条目 = 文件宠物（pet/<名>-config.json）：只读提示，设置页永不回写它们 */
@@ -402,7 +793,10 @@ function colorField(label, value, onInput) {
 function renderMenuEditor(pet) {
   const wrap = el('div', { class: 'menu-editor' });
   wrap.append(
-    el('div', { class: 'menu-sec', text: '右键菜单（↑↓ 调顺序，即菜单从上到下的顺序；取消「显示」= 该项不出现）' }),
+    el('div', {
+      class: 'menu-sec',
+      text: '右键菜单（↑↓ 调顶层顺序；睡觉/叫醒固定放在「动作」内；取消「显示」可隐藏该项）',
+    }),
   );
   const rows = el('div', { class: 'menu-rows' });
   const move = (i, dir) => {
@@ -421,17 +815,17 @@ function renderMenuEditor(pet) {
         class: 'btn small',
         text: '\u2191',
         title: '上移',
-        disabled: i === 0 ? '' : undefined,
+        disabled: item.id === 'sleep' || i === 0 ? '' : undefined,
         onclick: () => move(i, -1),
       }),
       el('button', {
         class: 'btn small',
         text: '\u2193',
         title: '下移',
-        disabled: i === pet.menuItems.length - 1 ? '' : undefined,
+        disabled: item.id === 'sleep' || i === pet.menuItems.length - 1 ? '' : undefined,
         onclick: () => move(i, 1),
       }),
-      el('code', { class: 'mid', text: item.id }),
+      el('code', { class: 'mid', text: item.id === 'sleep' ? '动作内' : item.id, title: item.id }),
       el('input', {
         type: 'text',
         value: item.label,
@@ -516,7 +910,10 @@ function renderPets() {
   list.textContent = '';
   draft.pets.forEach((pet, index) => {
     const isFilePet = pet._entry !== 'main';
-    const card = el('div', { class: 'pet-card' + (pet.display === 'none' ? ' is-hidden' : '') });
+    const card = el('div', {
+      class: 'pet-card' + (pet.display === 'none' ? ' is-hidden' : ''),
+      id: 'pet-editor-' + index,
+    });
     card.append(
       el(
         'div',
@@ -538,16 +935,43 @@ function renderPets() {
       ),
     );
 
+    const sections = {};
+    const tabs = el('nav', { class: 'pet-tabs', 'aria-label': '宠物配置分区' });
+    for (const [group, label] of [
+      ['basic', '基础配置'],
+      ['persona', '人设与对话'],
+      ['menu', '右键菜单'],
+    ]) {
+      const sectionId = 'pet-' + index + '-' + group;
+      sections[group] = el('div', { class: 'pet-section', 'data-pet-section': group, id: sectionId });
+      tabs.append(
+        el('button', {
+          type: 'button',
+          text: label,
+          'data-pet-group': group,
+          'aria-controls': sectionId,
+          'aria-pressed': String(selectedPetGroup === group),
+          onclick: () => {
+            selectedPetGroup = group;
+            syncPetView();
+            window.scrollTo({ top: 0 });
+          },
+        }),
+      );
+    }
+    card.append(tabs);
     const grid = el('div', { class: 'grid' });
     grid.append(
       textField('显示名（给人看，可重复）', pet.name, (v) => {
         pet.name = v;
+        renderPetNavigation();
         markDirty();
       }),
       isFilePet
         ? textField('标识 id（角色项目固定，不可改）', pet.id, () => {}, { readonly: true })
         : textField('标识 id（程序认，唯一；素材按它取）', pet.id, (v) => {
             pet.id = v.trim();
+            renderPetNavigation();
             markDirty();
           }),
       textField('素材目录（pet/ 下的目录名；main = 包内默认）', pet.assetRoot || 'main', (v) => {
@@ -584,7 +1008,7 @@ function renderPets() {
       }),
       cornerField(pet.position),
     );
-    card.append(grid);
+    sections.basic.append(grid);
 
     const toggles = el('div', { class: 'toggles' });
     toggles.append(
@@ -597,10 +1021,14 @@ function renderPets() {
         markDirty();
       }),
     );
-    card.append(toggles);
+    sections.basic.append(toggles);
     // 人设（条目级）：碎碎念与对话共用同一份。角色项目另有人设.json，这里写的是
     // config.json 顶层 whisperPrompt（优先级高于 人设.json，改动即时落盘到该条目的配置文件）。
-    card.append(
+    sections.persona.append(
+      el('p', {
+        class: 'hint',
+        text: '人设由同一配置条目的宠物共用，供碎碎念与对话使用。切换分区会保留草稿，点击底部「保存」后生效。',
+      }),
       textAreaField(
         '人设（碎碎念与对话共用 · 留空则只用名字）',
         pet.persona || '',
@@ -614,14 +1042,16 @@ function renderPets() {
         },
       ),
     );
-    card.append(renderMenuEditor(pet));
+    sections.menu.append(renderMenuEditor(pet));
+    card.append(sections.basic, sections.persona, sections.menu);
     list.append(card);
   });
 
+  renderPetNavigation();
   const files = filePets();
   $('#file-pets').textContent = files.length
-    ? `${files.length} 只角色项目宠物已纳入上方列表，可调整大小/显示/位置；id 与素材目录不可改，删除请移除其目录。`
-    : '';
+    ? `${files.length} 只角色项目宠物可从列表直接选择。切换宠物或分区不会丢失未保存的修改；角色项目不能在此删除。`
+    : '切换宠物或分区不会丢失未保存的修改；点击底部「保存」后统一生效。';
 }
 
 function renderGlobals() {
@@ -735,7 +1165,7 @@ function renderAll() {
   renderGlobals();
   renderPhysics();
   renderPaths();
-  $('#btn-save').disabled = !dirty || loading;
+  $('#btn-save').disabled = !hasDirty() || loading;
 }
 
 // ---------- 校验（与 saveUserConfig 同口径，前端先给红字） ----------
@@ -892,6 +1322,8 @@ function addPet() {
   );
   draft.pets[draft.pets.length - 1].id = uniqueId();
   draft.pets[draft.pets.length - 1].name = '新宠物 ' + draft.pets.length;
+  selectedPetIndex = draft.pets.length - 1;
+  selectedPetGroup = 'basic';
   renderPets();
   markDirty();
 }
@@ -901,12 +1333,14 @@ function duplicatePet(index) {
   copy.id = uniqueId();
   copy.name = copy.name + ' 副本';
   draft.pets.splice(index + 1, 0, copy);
+  selectedPetIndex = index + 1;
   renderPets();
   markDirty();
 }
 
 function removePet(index) {
   draft.pets.splice(index, 1);
+  selectedPetIndex = Math.max(0, Math.min(index, draft.pets.length - 1));
   renderPets();
   markDirty();
 }
@@ -915,12 +1349,15 @@ async function loadConfig() {
   setBusy(true);
   setStatus('正在加载配置…');
   try {
-    const [cfg, metaIn] = await Promise.all([api('/config'), api('/config/meta')]);
+    const [cfg, metaIn] = await Promise.all([api('/config'), api('/config/meta').catch(() => null)]);
     merged = cfg;
     meta = metaIn;
+    globalThis.PetMediaCache?.configure(meta?.media || {});
     deriveDraft();
+    resetRoleControls();
     dirty = false;
     renderAll();
+    $('#pet-err').textContent = '';
     const n = draft.pets.length;
     setStatus(`已加载：${n} 只宠物，文件宠物 ${filePets().length} 只`, '');
   } catch (error) {
@@ -932,49 +1369,85 @@ async function loadConfig() {
 }
 
 async function save() {
-  if (loading || !dirty) return;
-  const errors = validateDraft();
+  if (loading || !hasDirty()) return;
+  let roleEdits;
+  try {
+    roleEdits = roleControls ? roleControls.getEdits() : [];
+  } catch (error) {
+    $('#pet-err').textContent = error.message;
+    selectSettingsPanel('sec-roles');
+    setStatus('保存被拦下：' + error.message, 'bad');
+    return;
+  }
+  const errors = dirty ? validateDraft() : [];
   if (errors.length) {
     $('#pet-err').textContent = errors.join('\n');
     setStatus('保存被拦下：' + errors[0], 'bad');
+    const petError = /^第 (\d+) 只宠物/.exec(errors[0]);
+    if (petError) {
+      selectedPetIndex = Number(petError[1]) - 1;
+      selectedPetGroup = /菜单/.test(errors[0]) ? 'menu' : 'basic';
+      selectSettingsPanel('sec-pets');
+      syncPetView();
+    } else {
+      selectSettingsPanel(errors[0].startsWith('物理参数') ? 'sec-physics' : 'sec-global');
+    }
+    $('#pet-err').scrollIntoView({ block: 'nearest' });
     return;
   }
   $('#pet-err').textContent = '';
   setBusy(true);
   try {
-    const body = JSON.stringify(saveBody());
-    const put = (query) =>
-      api('/config' + query, { method: 'PUT', headers: { 'content-type': 'application/json' }, body });
-    let result;
-    try {
-      result = await put('');
-    } catch (error) {
-      // 409 = 用户配置文件连 JSONC 都解析不了（真损坏）：确认后带 force=1 重建
-      const file = (error.data && error.data.userFile) || '';
-      if (
-        error.status === 409 &&
-        window.confirm(
-          '用户配置文件无法解析（已损坏）：\n' + file + '\n\n继续会按表单内容重建并丢弃该文件的其余内容。继续吗？',
-        )
-      ) {
-        result = await put('?force=1');
-      } else {
-        throw error;
+    if (dirty) {
+      const body = JSON.stringify(saveBody());
+      const put = (query) =>
+        api('/config' + query, { method: 'PUT', headers: { 'content-type': 'application/json' }, body });
+      let result;
+      try {
+        result = await put('');
+      } catch (error) {
+        // 409 = 用户配置文件连 JSONC 都解析不了（真损坏）：确认后带 force=1 重建
+        const file = (error.data && error.data.userFile) || '';
+        if (
+          error.status === 409 &&
+          window.confirm(
+            '用户配置文件无法解析（已损坏）：\n' + file + '\n\n继续会按表单内容重建并丢弃该文件的其余内容。继续吗？',
+          )
+        ) {
+          result = await put('?force=1');
+        } else {
+          throw error;
+        }
+      }
+      merged = result;
+      // 文件宠物/角色项目：逐只 POST /pet-update 写回各自配置文件
+      const filePetsToSave = draft.pets.filter((p) => p._entry !== 'main');
+      for (const pet of filePetsToSave) {
+        await api('/pet-update', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(filePetUpdateBody(pet)),
+        });
       }
     }
-    merged = result;
-    // 文件宠物/角色项目：逐只 POST /pet-update 写回各自配置文件
-    const filePetsToSave = draft.pets.filter((p) => p._entry !== 'main');
-    for (const pet of filePetsToSave) {
-      await api('/pet-update', {
-        method: 'POST',
+    for (const edit of roleEdits) {
+      await api('/config/entry', {
+        method: 'PUT',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(filePetUpdateBody(pet)),
+        body: JSON.stringify(edit),
       });
     }
-    // 重新拉取成品（含文件宠物的更新）
+    // 只有所有补丁成功才重置角色草稿；失败保留原输入，重试仍是幂等的逐角色补丁。
+    // 重新拉取成品（含文件宠物的更新）及经过服务验证的预览。
     merged = await api('/config');
-    deriveDraft();
+    try {
+      meta = await api('/config/meta');
+    } catch {
+      meta = { ...meta, features: {}, roleWeights: {}, previews: {}, media: {} };
+    }
+    globalThis.PetMediaCache?.configure(meta?.media || {});
+    deriveDraft(true);
+    resetRoleControls();
     dirty = false;
     renderAll();
     notifyPetPage();
@@ -992,7 +1465,9 @@ async function restoreDefault() {
   setBusy(true);
   try {
     merged = await api('/config', { method: 'POST' });
+    meta = await api('/config/meta').catch(() => null);
     deriveDraft();
+    resetRoleControls();
     dirty = false;
     renderAll();
     notifyPetPage();
@@ -1044,7 +1519,7 @@ function ensureJsonSection() {
   );
   // 锚点兜底：HTML 里的锚被改名时也别让整段静默崩掉（null.after 这类错误界面上看不出原因）
   const anchor = $('#sec-files') || $('.wrap');
-  if (anchor) anchor.after(section);
+  if (anchor) anchor.append(section);
   else document.body.append(section);
   return section;
 }
@@ -1074,7 +1549,9 @@ async function applyJson() {
     });
     // 写成功只回 { ok, user }：再拉一次成品聚合，让表单按宿主的合并结果重新渲染
     merged = await api('/config');
+    meta = await api('/config/meta').catch(() => null);
     deriveDraft();
+    resetRoleControls();
     dirty = false;
     renderAll();
     notifyPetPage();
@@ -1088,6 +1565,7 @@ async function applyJson() {
 }
 
 function openJson() {
+  selectSettingsPanel('sec-files');
   const section = ensureJsonSection();
   $('#json-box').value = JSON.stringify(merged && merged.main ? merged.main : {}, null, 2);
   $('#json-err').textContent = '';
@@ -1098,6 +1576,26 @@ function openJson() {
 // ---------- 启动 ----------
 
 function boot() {
+  for (const button of document.querySelectorAll('[data-panel]')) {
+    button.addEventListener('click', () => selectSettingsPanel(button.dataset.panel));
+  }
+  $('#pet-picker').addEventListener('change', (event) => selectPet(Number(event.target.value)));
+  $('#role-picker')?.addEventListener('change', (event) => selectPet(Number(event.target.value)));
+  const diagnosticsRoot = $('#diagnostics-panel');
+  if (diagnosticsRoot && globalThis.PetDiagnostics) {
+    diagnosticsPanel = globalThis.PetDiagnostics.mount(diagnosticsRoot, {
+      scope: 'browser',
+      getSnapshot: async () => ({
+        cache: globalThis.PetMediaCache ? await globalThis.PetMediaCache.stats() : { available: false },
+      }),
+      clearCache: async () => (globalThis.PetMediaCache ? await globalThis.PetMediaCache.clear() : false),
+    });
+  } else if (diagnosticsRoot) diagnosticsRoot.textContent = '诊断脚本尚不可用，请刷新页面。';
+  globalThis.addEventListener?.('pagehide', (event) => {
+    if (event.persisted) return; // BFCache返回时仍复用本页草稿与控件。
+    diagnosticsPanel?.dispose();
+    roleControls?.dispose();
+  });
   $('#add-pet').addEventListener('click', addPet);
   $('#btn-save').addEventListener('click', save);
   $('#btn-discard').addEventListener('click', () => void loadConfig());

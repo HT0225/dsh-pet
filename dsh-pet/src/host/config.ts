@@ -345,6 +345,20 @@ function weightsValid(w: unknown): boolean {
   return true;
 }
 
+/** Explicit role edits are stricter than legacy reads; no coercion or silent normalization. */
+export function parseEditedAnimationWeights(value: unknown): { idle: number; turn: number; move: number } | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const input = value as Record<string, unknown>;
+  const keys = Object.keys(input);
+  if (keys.length !== 3 || keys.some((key) => !['idle', 'turn', 'move'].includes(key))) return null;
+  for (const key of ['idle', 'turn', 'move']) {
+    const item = input[key];
+    if (typeof item !== 'number' || !Number.isFinite(item) || item < 0 || item > 100) return null;
+  }
+  const clean = { idle: input.idle as number, turn: input.turn as number, move: input.move as number };
+  return clean.idle + clean.turn + clean.move <= 100 ? clean : null;
+}
+
 /** physics 段校验：gravity ≥ 0（0 = 无重力，合法）、restitution ∈ [0,1]、groundFriction ≥ 0（均为有限数字）、
  *  ceilingBounce 为布尔、throwPower > 0（有限数字）、petCollision 为布尔 */
 function physicsValid(value: unknown): boolean {

@@ -6,7 +6,7 @@
     <!-- 只加载同源资源与同源脚本；样式与图标走内联（本页自带一份 CSS 与内联 SVG 字符号） -->
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self' http: https: data:; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' http: https: data:; font-src 'self' http: https: data:"
+      content="default-src 'self' http: https: data:; media-src 'self' http: https: blob:; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' http: https: data:; font-src 'self' http: https: data:"
     />
     <title>桌宠设置 · dsh-pet</title>
     <style>
@@ -36,7 +36,7 @@
         text-decoration: underline;
       }
       .wrap {
-        max-width: 860px;
+        max-width: 1160px;
         margin: 0 auto;
         padding: 20px 16px 96px;
       }
@@ -405,7 +405,7 @@
         gap: 12px;
       }
       .bar .inner {
-        max-width: 860px;
+        max-width: 1160px;
         margin: 0 auto;
         width: 100%;
         display: flex;
@@ -435,8 +435,262 @@
         font-size: 12.5px;
         margin-top: 4px;
       }
+      [hidden] {
+        display: none !important;
+      }
+      button:focus-visible,
+      a:focus-visible,
+      .corners label:focus-within,
+      .toggle:focus-within {
+        outline: 2px solid #2f6fed;
+        outline-offset: 3px;
+      }
+      .settings-nav {
+        position: sticky;
+        top: 0;
+        z-index: 10;
+        display: flex;
+        gap: 6px;
+        padding: 10px 0;
+        margin-bottom: 16px;
+        background: #f6f7f9;
+        overflow-x: auto;
+      }
+      .settings-nav button,
+      .pet-tabs button {
+        border: 1px solid transparent;
+        border-radius: 8px;
+        padding: 8px 16px;
+        background: transparent;
+        color: #5b6474;
+        font: inherit;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      .settings-nav button[aria-pressed='true'],
+      .pet-tabs button[aria-pressed='true'] {
+        color: #1b4fbd;
+        background: #eaf1ff;
+        border-color: #c8d9ff;
+        font-weight: 600;
+      }
+      .settings-nav button:hover,
+      .pet-tabs button:hover {
+        background: #edf1f8;
+      }
+      .pets-layout {
+        display: grid;
+        grid-template-columns: 216px minmax(0, 1fr);
+        gap: 20px;
+        align-items: start;
+      }
+      .pet-nav-row {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        min-width: 0;
+      }
+      .pet-nav-row .pet-choice {
+        flex: 1;
+        min-width: 0;
+        padding: 8px 4px;
+      }
+      .pet-preview {
+        display: flex;
+        flex: 0 0 64px;
+        width: 64px;
+        height: 76px;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        overflow: hidden;
+        background: #f5f7fb;
+        border-radius: 8px;
+      }
+      .pet-preview video {
+        width: 64px;
+        height: 54px;
+        object-fit: contain;
+      }
+      .preview-note {
+        font-size: 10px;
+        line-height: 12px;
+        text-align: center;
+        color: #697386;
+        overflow-wrap: anywhere;
+      }
+      .pet-order-buttons {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        flex-shrink: 0;
+      }
+      .pet-order-buttons .btn {
+        padding: 3px 6px;
+      }
+      .pet-mobile-preview {
+        display: none;
+      }
+      @media (max-width: 760px) {
+        .pet-mobile-preview {
+          display: flex;
+          align-items: center;
+          gap: 12px;
+          margin-bottom: 12px;
+        }
+      }
+      .pet-sidebar {
+        position: sticky;
+        top: 76px;
+        max-height: calc(100dvh - 170px);
+        overflow-y: auto;
+        padding-right: 6px;
+      }
+      .pet-sidebar-title {
+        display: flex;
+        justify-content: space-between;
+        margin: 0 4px 10px;
+        font-size: 12px;
+        color: #6b7280;
+      }
+      #pet-nav {
+        display: grid;
+        gap: 6px;
+      }
+      .pet-choice {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 11px 10px;
+        width: 100%;
+        border: 1px solid transparent;
+        border-radius: 10px;
+        text-align: left;
+        background: transparent;
+        color: inherit;
+        font: inherit;
+        cursor: pointer;
+      }
+      .pet-choice[aria-pressed='true'] {
+        background: #eaf1ff;
+        border-color: #c8d9ff;
+      }
+      .pet-choice:hover {
+        background: #f0f4fb;
+      }
+      .pet-choice .pet-idx {
+        background: #e4e9f2;
+        color: #5b6474;
+      }
+      .pet-choice[aria-pressed='true'] .pet-idx {
+        background: #2f6fed;
+        color: #fff;
+      }
+      .pet-choice-text {
+        min-width: 0;
+        flex: 1;
+      }
+      .pet-choice strong,
+      .pet-choice small {
+        display: block;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .pet-choice small {
+        color: #6b7280;
+        font-size: 11px;
+      }
+      .pet-editor {
+        min-width: 0;
+      }
+      .pet-card {
+        margin: 0;
+        background: #fff;
+        padding: 16px;
+      }
+      .pet-card.is-hidden {
+        opacity: 1;
+      }
+      .pet-head {
+        flex-wrap: wrap;
+        overflow-wrap: anywhere;
+      }
+      .pet-tabs {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+        padding: 8px 0 14px;
+        margin-bottom: 14px;
+        border-bottom: 1px solid #e5e7eb;
+      }
+      .pet-tabs button {
+        padding: 6px 12px;
+        font-size: 13px;
+      }
+      .grid {
+        align-items: end;
+      }
+      .pet-section > .grid {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+      }
+      .range-row input[type='number'] {
+        width: 72px;
+        flex: none;
+      }
+      @media (min-width: 761px) and (max-width: 1080px) {
+        .pet-section > .grid {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+      }
+      .pet-section .menu-editor {
+        margin-top: 0;
+        padding-top: 0;
+        border-top: 0;
+      }
+      .pet-section textarea {
+        min-height: 240px;
+      }
+      label.pet-mobile-picker {
+        display: none;
+      }
+      .bar {
+        z-index: 20;
+      }
+      .bar .btn {
+        flex-shrink: 0;
+      }
+      @media (max-width: 760px) {
+        .pet-section > .grid {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+        .pets-layout {
+          grid-template-columns: minmax(0, 1fr);
+        }
+        .pet-sidebar {
+          display: none;
+        }
+        label.pet-mobile-picker {
+          display: flex;
+          margin-bottom: 14px;
+        }
+        .pet-card {
+          padding: 12px;
+        }
+        header.hd {
+          flex-wrap: wrap;
+          gap: 8px;
+        }
+        header.hd nav {
+          margin-left: 0;
+        }
+      }
       @media (max-width: 560px) {
-        .grid {
+        .menu-row code.mid {
+          display: none;
+        }
+        .grid,
+        .pet-section > .grid {
           grid-template-columns: 1fr;
         }
         .corners {
@@ -450,7 +704,7 @@
       <header class="hd">
         <div>
           <h1>桌宠设置</h1>
-          <p class="sub">独立模式 · 保存即写入配置文件，并自动同步到已打开的桌宠页</p>
+          <p class="sub">独立模式 · 保存写入配置；同浏览器页自动同步，独立桌面壳请用托盘刷新</p>
         </div>
         <nav>
           <a href="./">打开桌宠页</a>
@@ -458,31 +712,74 @@
         </nav>
       </header>
 
-      <section class="card">
+      <nav class="settings-nav" aria-label="设置分类">
+        <button type="button" data-panel="sec-pets" aria-controls="sec-pets" aria-pressed="true">宠物配置</button>
+        <button type="button" data-panel="sec-global" aria-controls="sec-global" aria-pressed="false">全局行为</button>
+        <button type="button" data-panel="sec-physics" aria-controls="sec-physics" aria-pressed="false">
+          拖拽与抛掷
+        </button>
+        <button type="button" data-panel="sec-roles" aria-controls="sec-roles" aria-pressed="false">角色动作</button>
+        <button type="button" data-panel="sec-diagnostics" aria-controls="sec-diagnostics" aria-pressed="false">
+          缓存与诊断
+        </button>
+        <button type="button" data-panel="sec-files" aria-controls="sec-files" aria-pressed="false">文件与同步</button>
+      </nav>
+
+      <section class="card settings-panel" id="sec-pets" aria-label="宠物配置">
         <h2>宠物 <button class="btn small" id="add-pet">＋ 添加宠物</button></h2>
         <p class="hint">
           浏览器页显示 <b>web / both</b> 的宠物，桌面小窗显示
           <b>desktop / both</b> 的宠物；「隐藏」表示两端都不显示但保留配置。
         </p>
-        <div id="pet-list"></div>
+        <label class="field pet-mobile-picker">
+          <span class="lbl">正在编辑的宠物</span>
+          <select id="pet-picker" aria-label="选择宠物"></select>
+        </label>
+        <div id="pet-mobile-preview" class="pet-mobile-preview" aria-label="当前角色预览与排序"></div>
+        <p class="hint" id="pet-order-note">
+          上下调整仅改变列表显示，排序仅保存在此浏览器，不会同步到其他设备。预览使用已保存的素材，修改素材目录并保存后更新。
+        </p>
+        <div class="pets-layout">
+          <aside class="pet-sidebar" aria-label="宠物列表">
+            <div class="pet-sidebar-title"><span>选择宠物</span><span id="pet-count"></span></div>
+            <nav id="pet-nav" aria-label="选择要编辑的宠物"></nav>
+          </aside>
+          <div class="pet-editor"><div id="pet-list"></div></div>
+        </div>
         <p class="hint" id="file-pets"></p>
-        <p class="err" id="pet-err"></p>
       </section>
 
-      <section class="card">
+      <p class="err" id="pet-err" role="alert"></p>
+
+      <section class="card settings-panel" id="sec-global" aria-label="全局行为" hidden>
         <h2>全局行为</h2>
         <p class="hint">这些开关写进用户配置文件，对全部宠物生效。</p>
         <div class="grid" id="global-fields"></div>
       </section>
 
-      <section class="card">
+      <section class="card settings-panel" id="sec-physics" aria-label="拖拽与抛掷" hidden>
         <h2>拖拽与抛掷</h2>
         <p class="hint">手感参数（物理）：改完保存，桌宠页下次拾起与抛掷立即按新参数算。</p>
         <div class="grid" id="physics-fields"></div>
         <div class="toggles" id="physics-toggles"></div>
       </section>
 
-      <section class="card" id="sec-files">
+      <section class="card settings-panel" id="sec-roles" aria-label="角色动作" hidden>
+        <h2>角色动作与素材能力</h2>
+        <p class="hint">同角色分身共享动作频率；实例模式影响实际比例。只查看或切换不会保存，修改后点击底部保存。</p>
+        <label class="field"
+          ><span class="lbl">正在查看的角色实例</span
+          ><select id="role-picker" aria-label="选择角色实例"></select
+        ></label>
+        <div id="role-controls"></div>
+      </section>
+
+      <section class="card settings-panel" id="sec-diagnostics" aria-label="缓存与诊断" hidden>
+        <h2>缓存与运行诊断</h2>
+        <div id="diagnostics-panel"></div>
+      </section>
+
+      <section class="card settings-panel" id="sec-files" aria-label="文件与同步" hidden>
         <h2>文件与同步</h2>
         <dl class="meta" id="paths"></dl>
         <div class="row">
@@ -492,14 +789,13 @@
         </div>
         <p class="hint">
           「恢复默认」会把包内默认配置整份覆盖用户配置（含你手改的精调字段）；「查看 / 编辑 JSON」直接改用户配置文件——
-          模型、动画池、AI 人设、表情包等高级字段只在这里可改。
+          表单未提供的模型、动画池、表情包等高级字段可在这里修改。
         </p>
         <p class="err" id="file-err"></p>
       </section>
 
       <footer class="note">
-        独立模式已接入 DeepSeek 官方 deepseek-flash 模型：余额 / 碎碎念 / 对话均可用。工作状态联动依赖 DSH
-        的会话事件，当前不可用。
+        切换分类不会自动保存。点击「保存」后，同浏览器资料目录的桌宠页自动同步；独立桌面壳请通过托盘刷新读取新配置。
       </footer>
     </div>
 
@@ -511,6 +807,10 @@
       </div>
     </div>
 
+    <script src="./shared-core.js"></script>
+    <script src="./role-settings.js"></script>
+    <script src="./diagnostics.js"></script>
+    <script src="./media-cache.js"></script>
     <script src="./settings.js"></script>
   </body>
 </html>

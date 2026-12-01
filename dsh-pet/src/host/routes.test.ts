@@ -7,14 +7,15 @@
  * **handler 这一层**（而不是只测纯函数），防的就是"以后又有人新写一段手拼路径"。
  *
  * 直接 import 源码（`./index.ts`）而不是 `lib/` 构建产物：测试不依赖 `npm run build`（lib/ 不入库）。
- * 代价：源码形态下模块内的 PACKAGE_ROOT 解析为 `<pkg>/src`，包内 assets 不可达，故本文件只覆盖 thumb
- * 路由；`/config` 的成品契约由 shared/config.test.ts 的守卫与端到端脚本覆盖。
+ * 源码形态下 PACKAGE_ROOT 解析为 `<pkg>/src`，默认 assets 不可达。仅预览元数据测试临时将该确切
+ * 默认文件读取映射到仓库内置配置；角色与素材仍全部位于临时 HOME，不写源码目录或访问用户配置。
  *
  * 用 Node 内置 test runner（node:test），不引入任何 npm 依赖。
  */
-import { after, before, describe, test } from 'node:test';
+import { after, before, describe, test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Writable } from 'node:stream';
@@ -319,6 +320,257 @@ describe('/anim —— 点播动画（POST 写入端点）', () => {
     const body = JSON.parse(r.body) as { ok: boolean; reason: string };
     assert.equal(body.ok, false, '读不到配置绝不能回 ok:true——否则调用方以为动画已点播');
     assert.equal(body.reason, 'generate-error');
+  });
+});
+
+describe('config/meta previews —— 真实素材归属', () => {
+  test('按实例返回自己的首个合法idle，缺失/越界不借main，新characters目录可实际读取', async (t) => {
+    const metaBefore = JSON.parse((await call('/dsh-pet-7340/config/meta')).body);
+    const originalRead = fs.readFileSync;
+    const base = originalRead(new URL('../../assets/config.jsonc', import.meta.url), 'utf8');
+    t.mock.method(fs, 'readFileSync', ((file: fs.PathOrFileDescriptor, ...args: unknown[]) =>
+      String(file) === metaBefore.default
+        ? base
+        : Reflect.apply(originalRead, fs, [file, ...args])) as typeof fs.readFileSync);
+    syncBuiltinESMExports();
+    t.after(() => {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    });
+    const root = join(dir, 'home', 'dsh-pet');
+    const animations = (idle: string[]) => ({
+      idle,
+      turn: [],
+      drag: [],
+      clicks: [],
+      moves: { default: { minDist: 1, maxDist: 2, margin: 1, leadSec: 0, tailSec: 0 }, actions: [] },
+      categories: [],
+      events: { balance: ['mainidle'] },
+    });
+    writeFileSync(
+      join(root, 'pet', `${CN_PET}-config.json`),
+      JSON.stringify({ pets: [{ id: CN_PET, name: CN_PET }], animations: animations(['test']) }),
+    );
+    writeFileSync(
+      join(root, 'main-config.jsonc'),
+      JSON.stringify({
+        pets: [
+          { id: 'main', name: '蓝毛小女仆' },
+          { id: 'alias', name: '蓝毛小女仆', assetRoot: CN_PET },
+        ],
+        animations: animations(['mainidle']),
+      }),
+    );
+    for (const [entry, idle] of [
+      ['project', ['../leak', '自家待机']],
+      ['missing', ['mainidle']],
+      ['unsafe', ['../leak']],
+      ['empty', []],
+    ] as const) {
+      const folder = join(root, 'characters', entry);
+      mkdirSync(folder, { recursive: true });
+      writeFileSync(
+        join(folder, 'config.json'),
+        JSON.stringify({ pets: [{ id: entry, name: entry }], animations: animations([...idle]) }),
+      );
+    }
+    mkdirSync(join(root, 'characters', 'project', 'animations'), { recursive: true });
+    writeFileSync(join(root, 'characters', 'project', 'animations', '自家待机.webm'), OWN);
+    writeFileSync(join(root, 'characters', 'project', 'animations', 'mainidle.webm'), OWN);
+    mkdirSync(join(root, 'pet', 'project-animation'), { recursive: true });
+    writeFileSync(join(root, 'pet', 'project-animation', '自家待机.webm'), MAIN);
+    writeFileSync(join(root, 'pet', 'project-animation', 'only-legacy.webm'), MAIN);
+    writeFileSync(join(root, 'main-animation', 'webm', 'only-legacy.webm'), MAIN);
+    // missing声明主池恰好存在的文件，但自己没有动画目录，不能得到主宠预览。
+    const response = await call('/dsh-pet-7340/config/meta');
+    assert.equal(response.status, 200);
+    const meta = JSON.parse(response.body);
+    assert.deepEqual(
+      { ...meta, previews: undefined, media: undefined, roleWeights: undefined },
+      { ...metaBefore, previews: undefined, media: undefined, roleWeights: undefined },
+    );
+    assert.deepEqual(meta.previews[JSON.stringify(['main', 'main'])], {
+      assetRoot: 'main',
+      name: 'mainidle',
+      url: '/dsh-pet-7340/thumb/main/mainidle.webm',
+    });
+    // 同名显示名不会合并两个实例；显式素材根仅查该目录。
+    assert.equal(meta.previews[JSON.stringify(['main', 'alias'])], null);
+    assert.deepEqual(meta.previews[JSON.stringify([CN_PET, CN_PET])], {
+      assetRoot: CN_PET,
+      name: 'test',
+      url: '/dsh-pet-7340/thumb/' + encodeURIComponent(CN_PET) + '/test.webm',
+    });
+    assert.deepEqual(meta.previews[JSON.stringify(['project', 'project'])], {
+      assetRoot: 'project',
+      name: '自家待机',
+      url: '/dsh-pet-7340/thumb/project/%E8%87%AA%E5%AE%B6%E5%BE%85%E6%9C%BA.webm',
+    });
+    for (const entry of ['missing', 'unsafe', 'empty'])
+      assert.equal(meta.previews[JSON.stringify([entry, entry])], null);
+    assert.equal((await call(meta.previews[JSON.stringify(['project', 'project'])].url)).body, OWN);
+    assert.equal(
+      (await call('/dsh-pet-7340/thumb/project/only-legacy.webm')).status,
+      404,
+      '项目目录存在时不能退回legacy或main',
+    );
+    assert.equal(
+      (await call('/dsh-pet-7340/thumb/old-main-alias/mainidle.webm')).body,
+      MAIN,
+      '未知旧主实例别名仍保持thumb历史兼容',
+    );
+    const role = (entry: string, name: string, assetRoot?: string) => {
+      const folder = join(root, 'characters', entry);
+      mkdirSync(folder, { recursive: true });
+      writeFileSync(
+        join(folder, 'config.json'),
+        JSON.stringify({
+          pets: [{ id: entry, name: entry, ...(assetRoot ? { assetRoot } : {}) }],
+          animations: animations([name]),
+        }),
+      );
+      return folder;
+    };
+    const link = (st: TestContext, target: string, dest: string, kind: 'file' | 'junction') => {
+      try {
+        fs.symlinkSync(target, dest, kind);
+        if (!fs.lstatSync(dest).isSymbolicLink()) {
+          st.skip('当前环境未保留实际符号链接，不能作为链接场景验证');
+          return false;
+        }
+        return true;
+      } catch (error) {
+        if (['EPERM', 'EACCES', 'ENOSYS'].includes((error as NodeJS.ErrnoException).code || '')) {
+          st.skip('当前平台/沙箱不允许创建' + kind + '，未执行该符号链接场景');
+          return false;
+        }
+        throw error;
+      }
+    };
+    // 可移植地注入文件系统返回的canonical路径；不把它冒称为本机真实symlink测试。
+    const canonicalPaths = (st: TestContext, links: Map<string, string>) => {
+      const read = fs.realpathSync;
+      st.mock.method(fs, 'realpathSync', ((file: fs.PathLike, ...args: unknown[]) =>
+        Reflect.apply(read, fs, [links.get(String(file)) || file, ...args])) as typeof fs.realpathSync);
+      syncBuiltinESMExports();
+      st.after(() => {
+        st.mock.restoreAll();
+        syncBuiltinESMExports();
+      });
+    };
+    await t.test('公开API拒绝跨角色canonical文件路径（文件系统适配）', async (st) => {
+      const folder = role('canonicalfile', 'mainidle');
+      const own = join(folder, 'animations');
+      mkdirSync(own);
+      writeFileSync(join(own, 'mainidle.webm'), OWN);
+      canonicalPaths(
+        st,
+        new Map([[join(own, 'mainidle.webm'), join(root, 'main-animation', 'webm', 'mainidle.webm')]]),
+      );
+      const previews = JSON.parse((await call('/dsh-pet-7340/config/meta')).body).previews;
+      assert.equal(previews[JSON.stringify(['canonicalfile', 'canonicalfile'])], null);
+      assert.equal((await call('/dsh-pet-7340/thumb/canonicalfile/mainidle.webm')).status, 404);
+    });
+    await t.test('公开API拒绝跨角色canonical目录路径（文件系统适配）', async (st) => {
+      const folder = role('canonicaldir', '自家待机');
+      const own = join(folder, 'animations');
+      mkdirSync(own);
+      writeFileSync(join(own, '自家待机.webm'), OWN);
+      const target = join(root, 'characters', 'project', 'animations');
+      canonicalPaths(
+        st,
+        new Map([
+          [own, target],
+          [join(own, '自家待机.webm'), join(target, '自家待机.webm')],
+        ]),
+      );
+      const previews = JSON.parse((await call('/dsh-pet-7340/config/meta')).body).previews;
+      assert.equal(previews[JSON.stringify(['canonicaldir', 'canonicaldir'])], null);
+      assert.equal(
+        (await call('/dsh-pet-7340/thumb/canonicaldir/' + encodeURIComponent('自家待机') + '.webm')).status,
+        404,
+      );
+    });
+    await t.test('公开API拒绝legacy跨角色canonical目录（文件系统适配）', async (st) => {
+      role('canonical-legacy-source', '自家待机', 'canonicallegacy');
+      const own = join(root, 'pet', 'canonicallegacy-animation');
+      mkdirSync(own);
+      writeFileSync(join(own, '自家待机.webm'), OWN);
+      const target = join(root, 'characters', 'project', 'animations');
+      canonicalPaths(
+        st,
+        new Map([
+          [own, target],
+          [join(own, '自家待机.webm'), join(target, '自家待机.webm')],
+        ]),
+      );
+      const previews = JSON.parse((await call('/dsh-pet-7340/config/meta')).body).previews;
+      assert.equal(previews[JSON.stringify(['canonical-legacy-source', 'canonical-legacy-source'])], null);
+      assert.equal(
+        (await call('/dsh-pet-7340/thumb/canonicallegacy/' + encodeURIComponent('自家待机') + '.webm')).status,
+        404,
+      );
+    });
+    await t.test('显式main共享仍提供主素材预览（无符号链接依赖）', async () => {
+      role('portable-explicit-main', 'mainidle', 'main');
+      const previews = JSON.parse((await call('/dsh-pet-7340/config/meta')).body).previews;
+      const preview = previews[JSON.stringify(['portable-explicit-main', 'portable-explicit-main'])];
+      assert.equal(preview.assetRoot, 'main');
+      assert.equal((await call(preview.url)).body, MAIN);
+    });
+    await t.test('角色文件symlink不得指向main素材', async (st) => {
+      const folder = role('filelink', 'mainidle');
+      mkdirSync(join(folder, 'animations'));
+      if (
+        !link(
+          st,
+          join(root, 'main-animation', 'webm', 'mainidle.webm'),
+          join(folder, 'animations', 'mainidle.webm'),
+          'file',
+        )
+      )
+        return;
+      const previews = JSON.parse((await call('/dsh-pet-7340/config/meta')).body).previews;
+      assert.equal(previews[JSON.stringify(['filelink', 'filelink'])], null);
+      assert.equal((await call('/dsh-pet-7340/thumb/filelink/mainidle.webm')).status, 404);
+    });
+    await t.test('角色animations目录junction不得指向另一角色', async (st) => {
+      const folder = role('dirlink', '自家待机');
+      if (!link(st, join(root, 'characters', 'project', 'animations'), join(folder, 'animations'), 'junction')) return;
+      const previews = JSON.parse((await call('/dsh-pet-7340/config/meta')).body).previews;
+      assert.equal(previews[JSON.stringify(['dirlink', 'dirlink'])], null);
+      assert.equal((await call('/dsh-pet-7340/thumb/dirlink/' + encodeURIComponent('自家待机') + '.webm')).status, 404);
+    });
+    await t.test('legacy junction只允许同root项目，跨角色不能冒充归属', async (st) => {
+      role('legacy-source', '自家待机', 'legacywrong');
+      if (
+        !link(
+          st,
+          join(root, 'characters', 'project', 'animations'),
+          join(root, 'pet', 'legacywrong-animation'),
+          'junction',
+        )
+      )
+        return;
+      const previews = JSON.parse((await call('/dsh-pet-7340/config/meta')).body).previews;
+      assert.equal(previews[JSON.stringify(['legacy-source', 'legacy-source'])], null);
+      assert.equal(
+        (await call('/dsh-pet-7340/thumb/legacywrong/' + encodeURIComponent('自家待机') + '.webm')).status,
+        404,
+      );
+    });
+    await t.test('同root旧目录别名与显式main共享仍可用', async (st) => {
+      const folder = role('samealias', 'own');
+      mkdirSync(join(folder, 'animations'));
+      writeFileSync(join(folder, 'animations', 'own.webm'), OWN);
+      if (!link(st, join(folder, 'animations'), join(root, 'pet', 'samealias-animation'), 'junction')) return;
+      role('explicit-main', 'mainidle', 'main');
+      const previews = JSON.parse((await call('/dsh-pet-7340/config/meta')).body).previews;
+      assert.equal(previews[JSON.stringify(['samealias', 'samealias'])].assetRoot, 'samealias');
+      assert.equal((await call(previews[JSON.stringify(['samealias', 'samealias'])].url)).body, OWN);
+      assert.equal(previews[JSON.stringify(['explicit-main', 'explicit-main'])].assetRoot, 'main');
+      assert.equal((await call(previews[JSON.stringify(['explicit-main', 'explicit-main'])].url)).body, MAIN);
+    });
   });
 });
 

@@ -8,7 +8,7 @@
 import { strict as assert } from 'node:assert';
 import { describe, test } from 'node:test';
 
-import { buildToolItems } from './menu.ts';
+import { buildMenuTree, buildToolItems, type MenuBranch, type MenuLeaf } from './menu.ts';
 import { DEFAULT_MENU_ITEMS, type Animations, type MenuItemConfig } from './types.ts';
 
 /** 最小合法 animations（buildMenuTree 需要 moves.actions 结构） */
@@ -31,15 +31,50 @@ const opts = (over: Partial<{ windowed: boolean; balanceEnabled: boolean }> = {}
 /** 取组装结果的一级 label 列表（断言顺序用） */
 const labels = (items: MenuItemConfig[] | undefined, o = opts()) => buildToolItems(items, o).map((n) => n.label);
 
+describe('buildMenuTree —— 每只宠物的同名动画只展示一次', () => {
+  test('所有池和档内候选统一去重，空壳分类隐藏，但独立动作和顺序保留', () => {
+    const animations: Animations = {
+      ...ANIM,
+      idle: ['待机A', '待机A'],
+      turn: ['待机A', '转头'],
+      drag: ['待机A', '转头', '拖拽'],
+      clicks: ['待机A', '开心', '开心'],
+      moves: { ...ANIM.moves, actions: [{ name: '待机A' }, { name: '走路' }, { name: '走路' }] },
+      categories: [
+        { id: '小动作', weight: 70, actions: ['待机A', '开心', '玩球'] },
+        { id: '仅重复兜底', weight: 10, actions: ['转头', '拖拽'] },
+      ],
+      events: { balance: ['待机A', ['开心', '余额回应', '余额回应']], whisper: ['余额回应', '碎碎念'] },
+    };
+    const before = JSON.stringify(animations);
+    assert.deepEqual(buildMenuTree(animations), [
+      {
+        label: '动作',
+        children: [
+          { label: '待机', children: [{ label: '待机A', anim: '待机A' }] },
+          { label: '转向', children: [{ label: '转头', anim: '转头' }] },
+          { label: '拖拽', children: [{ label: '拖拽', anim: '拖拽' }] },
+          { label: '点击回应', children: [{ label: '开心', anim: '开心' }] },
+          { label: '移动', children: [{ label: '走路', anim: '走路' }] },
+          { label: '小动作', children: [{ label: '玩球', anim: '玩球' }] },
+          { label: '余额档位', children: [{ label: '余额回应', anim: '余额回应' }] },
+          { label: '碎碎念', children: [{ label: '碎碎念', anim: '碎碎念' }] },
+        ],
+      },
+    ]);
+    assert.equal(JSON.stringify(animations), before, '不能为菜单去重而修改播放池或权重');
+  });
+});
+
 describe('buildToolItems —— 菜单项配置驱动', () => {
   test('缺省/空数组 → 默认菜单（配置缺失绝不等于菜单消失）', () => {
     assert.deepEqual(
       labels(undefined),
-      DEFAULT_MENU_ITEMS.map((m) => m.label),
+      DEFAULT_MENU_ITEMS.filter((m) => m.id !== 'sleep').map((m) => m.label),
     );
     assert.deepEqual(
       labels([]),
-      DEFAULT_MENU_ITEMS.map((m) => m.label),
+      DEFAULT_MENU_ITEMS.filter((m) => m.id !== 'sleep').map((m) => m.label),
     );
   });
 
@@ -149,16 +184,63 @@ describe('buildToolItems —— mode 模式子菜单（自由散步/跟随鼠标
   });
 });
 
-describe('buildToolItems —— 睡觉项（sleep）', () => {
-  test('sleep 项产出 action=sleep（睡下/叫醒由 sprite 自己维护状态）', () => {
-    const out = buildToolItems([{ id: 'sleep', label: '睡一觉', visible: true }], opts());
-    assert.equal(out.length, 1);
-    assert.equal(out[0].label, '睡一觉', 'label 由配置给（想写「起床」也行）');
-    assert.equal((out[0] as { action?: string }).action, 'sleep');
+describe('buildToolItems —— 睡觉并入动作，保留旧配置', () => {
+  const items: MenuItemConfig[] = [
+    { id: 'sleep', label: '睡一觉', visible: true },
+    { id: 'home', label: '回家', visible: true },
+    { id: 'animations', label: '小剧场', visible: true },
+    { id: 'chat', label: '聊天', visible: true },
+  ];
+
+  test('顶层不再独立睡觉，动作内首项为睡觉，其他动作一项不丢', () => {
+    const out = buildToolItems(items, opts());
+    assert.deepEqual(
+      out.map((n) => n.label),
+      ['回家', '小剧场', '聊天'],
+    );
+    const branch = out[1] as MenuBranch;
+    assert.deepEqual(branch.children[0], { label: '睡一觉', action: 'sleep' });
+    assert.deepEqual(branch.children.slice(1), (buildMenuTree(ANIM)[0] as MenuBranch).children);
   });
 
-  test('sleep 项不需要额外开关：不带 balanceEnabled 也给入口', () => {
-    const out = buildToolItems([{ id: 'sleep', label: '睡觉', visible: true }], opts({ balanceEnabled: false }));
-    assert.equal(out.length, 1, '睡觉与余额无关，不该被 balanceEnabled 门控');
+  test('睡着后同一入口显示叫醒，不改动作或状态协议', () => {
+    const out = buildToolItems(items, { ...opts(), sleeping: true });
+    const leaf = (out[1] as MenuBranch).children[0] as MenuLeaf;
+    assert.deepEqual(leaf, { label: '叫醒', action: 'sleep' });
+  });
+
+  test('隐藏 sleep 只移除睡醒子项，不影响完整动作树', () => {
+    const hidden = items.map((item) => ({ ...item, visible: item.id === 'sleep' ? false : item.visible }));
+    const out = buildToolItems(hidden, opts());
+    assert.deepEqual((out[1] as MenuBranch).children, (buildMenuTree(ANIM)[0] as MenuBranch).children);
+  });
+
+  test('旧配置仅有 sleep 时，自动包入动作分支且与余额无关', () => {
+    const out = buildToolItems([{ id: 'sleep', label: '睡一觉', visible: true }], opts({ balanceEnabled: false }));
+    assert.deepEqual(out, [{ label: '动作', children: [{ label: '睡一觉', action: 'sleep' }] }]);
+  });
+
+  test('动作隐藏但 sleep 可见时，仅保留动作内的睡醒入口，不重新打开素材分类', () => {
+    const hidden = items.map((item) => ({ ...item, visible: item.id === 'animations' ? false : item.visible }));
+    const out = buildToolItems(hidden, opts());
+    assert.deepEqual(out[0], { label: '小剧场', children: [{ label: '睡一觉', action: 'sleep' }] });
+    assert.deepEqual(
+      out.map((n) => n.label),
+      ['小剧场', '回家', '聊天'],
+    );
+  });
+
+  test('没有动作素材时也可睡觉/叫醒；两个配置项都隐藏则不留分支', () => {
+    const empty = { ...ANIM, idle: [] } as Animations;
+    const out = buildToolItems(items, { ...opts(), animations: empty });
+    assert.deepEqual((out[1] as MenuBranch).children, [{ label: '睡一觉', action: 'sleep' }]);
+    const hidden = items.map((item) => ({
+      ...item,
+      visible: ['sleep', 'animations'].includes(item.id) ? false : item.visible,
+    }));
+    assert.deepEqual(
+      buildToolItems(hidden, opts()).map((n) => n.label),
+      ['回家', '聊天'],
+    );
   });
 });
